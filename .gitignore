@@ -1,0 +1,4 @@
+atc
+*.test
+*.tmp
+.DS_Store

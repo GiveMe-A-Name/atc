@@ -1,0 +1,224 @@
+package state
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+)
+
+const (
+	StateIdle    = "idle"    // dim warm gray: idle / newly created / read
+	StateWorking = "working" // soft blue + spinner: actively running a turn
+	StateReady   = "ready"   // sage green: turn finished & unread (gated by sweep)
+	StateAsk     = "ask"     // amber: needs human decision/answer
+	StatePerm    = "perm"    // warm violet: needs quick permission approval
+	StateErr     = "err"     // coral red: actual failure (network/API/upstream/crash)
+
+	// Legacy aliases kept for backwards compatibility with older session files.
+	StateRun = StateWorking
+	StateOK  = StateReady
+)
+
+type Session struct {
+	ID                string     `json:"id"`
+	Sector            string     `json:"sector"`
+	Agent             string     `json:"agent"`
+	Title             string     `json:"title"`
+	RawState          string     `json:"raw_state"`
+	Reason            string     `json:"reason,omitempty"`
+	TmuxTarget        string     `json:"tmux_target"`
+	Cwd               string     `json:"cwd"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"`
+	SeenAfterComplete bool       `json:"seen_after_complete,omitempty"`
+	PendingToolAt     *time.Time `json:"pending_tool_at,omitempty"`
+}
+
+// EffectiveState returns the truthful real-time state for display:
+// - err (coral red), perm (warm violet), ask (amber), and ready (sage green) surface immediately.
+// - working stays soft steel-blue; idle stays dim warm gray.
+// - sweep runs as a calm top-bar cadence reminder rather than disguising finished agents as working.
+func (s Session) EffectiveState(_ time.Time) string {
+	switch s.RawState {
+	case StateErr, StatePerm, StateAsk:
+		return s.RawState
+	case StateReady, "ok":
+		if s.SeenAfterComplete {
+			return StateIdle
+		}
+		return StateReady
+	case StateWorking:
+		return StateWorking
+	case "run":
+		// Legacy "run" placeholder created before idle existed.
+		if s.Title == "" || s.Title == "new" {
+			return StateIdle
+		}
+		return StateWorking
+	default:
+		return StateIdle
+	}
+}
+
+func NewID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano()&0xffffffff)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+type Store struct {
+	Dir string
+}
+
+func NewStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return &Store{Dir: dir}, nil
+}
+
+func (st *Store) Path(id string) string {
+	return filepath.Join(st.Dir, id+".json")
+}
+
+func (st *Store) Save(s Session) error {
+	if err := os.MkdirAll(st.Dir, 0o755); err != nil {
+		return err
+	}
+	if s.UpdatedAt.IsZero() {
+		s.UpdatedAt = time.Now()
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	final := st.Path(s.ID)
+	tmp := fmt.Sprintf("%s.%d.tmp", final, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, final)
+}
+
+func (st *Store) Load(id string) (Session, error) {
+	var s Session
+	data, err := os.ReadFile(st.Path(id))
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+func (st *Store) Delete(id string) error {
+	err := os.Remove(st.Path(id))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func (st *Store) Update(id string, mutate func(*Session)) (Session, error) {
+	s, err := st.Load(id)
+	if err != nil {
+		return s, err
+	}
+	mutate(&s)
+	s.UpdatedAt = time.Now()
+	if err := st.Save(s); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+// LoadAll returns all sessions sorted strictly by CreatedAt ascending
+// so task positions never jump around when state updates occur.
+func (st *Store) LoadAll() ([]Session, error) {
+	entries, err := os.ReadDir(st.Dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []Session
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(st.Dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var s Session
+		if err := json.Unmarshal(data, &s); err != nil {
+			continue
+		}
+		if s.ID == "" {
+			s.ID = strings.TrimSuffix(e.Name(), ".json")
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (st *Store) Watch(ctx context.Context) (<-chan struct{}, error) {
+	if err := os.MkdirAll(st.Dir, 0o755); err != nil {
+		return nil, err
+	}
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, err
+	}
+	if err := w.Add(st.Dir); err != nil {
+		w.Close()
+		return nil, err
+	}
+	ch := make(chan struct{}, 1)
+	go func() {
+		defer w.Close()
+		defer close(ch)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-w.Events:
+				if !ok {
+					return
+				}
+				if !strings.HasSuffix(ev.Name, ".json") {
+					continue
+				}
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			case _, ok := <-w.Errors:
+				if !ok {
+					return
+				}
+			}
+		}
+	}()
+	return ch, nil
+}
