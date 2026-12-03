@@ -47,7 +47,7 @@ func TestCLIHelp(t *testing.T) {
 			`Ctrl+\`,
 			"Ctrl+/",
 			"Status Indicators",
-			"sweep",
+			"New result; highlighted until seen",
 			"Files & Sessions:",
 			"zmx-sessions",
 			"atc help <command>",

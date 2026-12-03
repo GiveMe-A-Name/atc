@@ -16,7 +16,6 @@ type Sector struct {
 }
 
 type Config struct {
-	SweepMinutes int                          `toml:"sweep_minutes"`
 	DefaultAgent string                       `toml:"default_agent"`
 	Proxy        string                       `toml:"proxy,omitempty"`
 	Agents       map[string]string            `toml:"agents"`
@@ -84,7 +83,6 @@ func DefaultConfig() Config {
 	}
 
 	return Config{
-		SweepMinutes: 20,
 		DefaultAgent: "claude",
 		Agents:       DefaultAgents(),
 		Sectors:      sectors,
@@ -113,10 +111,6 @@ func LoadFrom(path string) (Config, error) {
 }
 
 func (c Config) normalize() Config {
-	if c.SweepMinutes <= 0 {
-		c.SweepMinutes = 20
-	}
-
 	if strings.TrimSpace(c.DefaultAgent) == "" {
 		c.DefaultAgent = "claude"
 	}
@@ -290,7 +284,6 @@ func Save(path string, cfg Config) error {
 	var b strings.Builder
 	b.WriteString("# ATC (Agent Traffic Control) configuration\n")
 	b.WriteString("# Sectors keep the exact fixed order listed below.\n\n")
-	fmt.Fprintf(&b, "sweep_minutes = %d\n", cfg.SweepMinutes)
 	fmt.Fprintf(&b, "default_agent = %q\n", cfg.DefaultAgent)
 	if strings.TrimSpace(cfg.Proxy) != "" {
 		fmt.Fprintf(&b, "proxy = %q\n", cfg.Proxy)

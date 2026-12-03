@@ -46,13 +46,12 @@ func boardKey(m tui.Model, key string) (tui.Model, tea.Cmd) {
 	return updated.(tui.Model), cmd
 }
 
-func TestNavigationOverflowAndAutoSweep(t *testing.T) {
+func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	cfg := config.Config{
-		SweepMinutes: 20,
 		DefaultAgent: "claude",
 		Agents:       config.DefaultAgents(),
 		Sectors: []config.Sector{
@@ -65,12 +64,10 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	}
 
 	base := time.Now()
-	doneAt := base.Add(1 * time.Minute)
-	// Seed 5 tasks in alpha (including 1 completed within sweep window, 1 ask, 1 perm)
 	seed := []state.Session{
 		{ID: "1", Sector: "alpha", Agent: "claude", Title: "t1", RawState: state.StateWorking, CreatedAt: base},
 		{ID: "2", Sector: "alpha", Agent: "codex", Title: "t2", RawState: state.StateAsk, Reason: "confirm", CreatedAt: base.Add(time.Second)},
-		{ID: "3", Sector: "alpha", Agent: "agy", Title: "t3", RawState: state.StateReady, CompletedAt: &doneAt, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "3", Sector: "alpha", Agent: "agy", Title: "t3", RawState: state.StateReady, CreatedAt: base.Add(2 * time.Second)},
 		{ID: "4", Sector: "alpha", Agent: "claude", Title: "t4", RawState: state.StatePerm, Reason: "permission", CreatedAt: base.Add(3 * time.Second)},
 		{ID: "5", Sector: "alpha", Agent: "agy", Title: "t5", RawState: state.StateErr, Reason: "network", CreatedAt: base.Add(4 * time.Second)},
 	}
@@ -127,25 +124,15 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	m = um.(tui.Model)
 
 	m, _ = boardKey(m, `ctrl+\`) // leave every card unfocused
-	vPreSweep := m.View()
-	for _, want := range []string{"│   ! codex · confirm", "│   ✓ agy", "│   ? claude · permission", "│   × agy · network"} {
-		if !strings.Contains(vPreSweep, want) {
-			t.Fatalf("expected unfocused status line %q before sweep:\n%s", want, vPreSweep)
-		}
-	}
-	if strings.Contains(vPreSweep, "✓ agy · ready") || strings.Contains(vPreSweep, "1 ready") {
-		t.Fatalf("expected quiet ready ('✓ agy' without sweep highlight) before sweep:\n%s", vPreSweep)
-	}
-
-	// Advance time past the 20-minute sweep interval -> automatic sweep reveals ready batch.
-	um, _ = m.Update(tui.TickMsg(base.Add(21 * time.Minute)))
+	// A normal animation tick advances the working marker only.
+	um, _ = m.Update(tui.TickMsg{})
 	m = um.(tui.Model)
 
 	vAfter := m.View()
-	if strings.Contains(vAfter, "1 ready") || strings.Contains(vAfter, "1 err") {
-		t.Fatalf("top bar still shows status counters:\n%s", vAfter)
+	if strings.Contains(vAfter, "1 ready") || strings.Contains(vAfter, "1 err") || strings.Contains(vAfter, "sweep") {
+		t.Fatalf("top bar still shows status counters or a countdown:\n%s", vAfter)
 	}
-	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · confirm", "│   ? claude · permission", "│   × agy · network", "sweep 20:00"} {
+	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · confirm", "│   ? claude · permission", "│   × agy · network", "5 workspaces · 5 agents"} {
 		if !strings.Contains(vAfter, want) {
 			t.Fatalf("expected %q in rendered view:\n%s", want, vAfter)
 		}
@@ -196,7 +183,6 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	cfg := config.Config{
-		SweepMinutes: 20,
 		DefaultAgent: "claude",
 		Agents:       config.DefaultAgents(),
 		Sectors:      []config.Sector{{Name: "alpha", Path: "/tmp/a"}},

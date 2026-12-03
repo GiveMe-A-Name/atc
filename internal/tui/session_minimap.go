@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -37,9 +36,6 @@ func (e *sessionExec) showMinimap() error {
 	m := sessionMinimap{board: e.board, current: e.sessionID, out: e.stdout}
 	if err := m.board.reloadSessions(); err != nil {
 		return err
-	}
-	if elapsed := time.Since(m.board.lastSweepAt); elapsed >= m.board.sweepInterval {
-		m.board.lastSweepAt = m.board.lastSweepAt.Add(elapsed.Truncate(m.board.sweepInterval))
 	}
 	for i := range m.board.cfg.Sectors {
 		m.agentCount += len(m.board.sectorTasks(i))
@@ -282,12 +278,11 @@ func (m *sessionMinimap) detail(w int, base lipgloss.Style) (string, string) {
 	if !ok {
 		return "▏ No sessions", "▏"
 	}
-	status := s.EffectiveState(m.board.lastSweepAt)
+	status := s.EffectiveState()
 	bg, accent := colFocusRunBg, colFocusMeta
 	switch status {
-	case state.StateReadyQuiet, state.StateReady:
+	case state.StateReady:
 		bg, accent = colFocusReadyBg, colReadyBar
-		status = state.StateReady
 	case state.StateWorking:
 		bg, accent = colFocusWorkBg, colWorkBar
 	case state.StateAsk:

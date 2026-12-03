@@ -108,7 +108,7 @@ func TestBoardUsesHookStatusWhenTerminalContainsOldErrors(t *testing.T) {
 	}
 	for agent, want := range map[string]string{"agy": state.StateWorking, "codex": state.StateIdle, "claude": state.StateErr} {
 		session, err := store.Load(agent)
-		if err != nil || session.EffectiveState(time.Now()) != want || (want != state.StateErr && session.Reason != "") {
+		if err != nil || session.EffectiveState() != want || (want != state.StateErr && session.Reason != "") {
 			t.Errorf("%s: want %s after reconciliation, got %s (%s), error %v", agent, want, session.RawState, session.Reason, err)
 		}
 	}
@@ -141,14 +141,13 @@ func TestInspectingACompletionCannotUndoANewPrompt(t *testing.T) {
 	}
 }
 
-func TestBoardClearsResumedCompletionsWithoutWaitingForSweep(t *testing.T) {
+func TestBoardShowsCompletionsImmediatelyAndClearsThemOnResume(t *testing.T) {
 	for _, tc := range []struct {
 		agent, event, payload string
-		highlighted           bool
 	}{
-		{"codex", "PreModelRequest", `{"kind":"sampling","thread_id":"root","session_id":"root"}`, false},
-		{"claude", "PreToolUse", `{"tool_name":"Read","agent_type":"custom-main"}`, true},
-		{"agy", "PreInvocation", `{"invocationNum":1}`, true},
+		{"codex", "PreModelRequest", `{"kind":"sampling","thread_id":"root","session_id":"root"}`},
+		{"claude", "PreToolUse", `{"tool_name":"Read","agent_type":"custom-main"}`},
+		{"agy", "PreInvocation", `{"invocationNum":1}`},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			store, err := state.NewStore(t.TempDir())
@@ -170,18 +169,11 @@ func TestBoardClearsResumedCompletionsWithoutWaitingForSweep(t *testing.T) {
 				return board.View()
 			}
 			view := report("Stop", `{}`)
-			spinner := "⠋ "
-			if tc.highlighted {
-				spinner = "⠙ "
-				model, _ := board.Update(tui.TickMsg(time.Now().Add(time.Hour)))
-				board = model.(tui.Model)
-				view = board.View()
-			}
-			if !strings.Contains(view, "✓ "+tc.agent) || strings.Contains(view, "· ready") != tc.highlighted {
+			if !strings.Contains(view, "✓ "+tc.agent+" · ready") {
 				t.Fatalf("expected completion before resuming:\n%s", view)
 			}
 			view = report(tc.event, tc.payload)
-			if strings.Contains(view, "✓") || !strings.Contains(view, spinner+tc.agent) {
+			if strings.Contains(view, "✓") || !strings.Contains(view, "⠋ "+tc.agent) {
 				t.Fatalf("expected a working card and no completion on the map:\n%s", view)
 			}
 		})

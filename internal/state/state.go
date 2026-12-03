@@ -17,13 +17,12 @@ import (
 )
 
 const (
-	StateIdle       = "idle"        // dim warm gray: idle / newly created / read
-	StateWorking    = "working"     // soft blue + spinner: actively running a turn
-	StateReadyQuiet = "ready_quiet" // quiet dim green hairline: finished during active sweep countdown
-	StateReady      = "ready"       // lifted sage green: sweep-due unread completion
-	StateAsk        = "ask"         // amber: needs human decision/answer
-	StatePerm       = "perm"        // warm violet: needs quick permission approval
-	StateErr        = "err"         // coral red: actual failure (network/API/upstream/crash)
+	StateIdle    = "idle"    // dim warm gray: idle / newly created / read
+	StateWorking = "working" // soft blue + spinner: actively running a turn
+	StateReady   = "ready"   // sage green: unread completion
+	StateAsk     = "ask"     // amber: needs human decision/answer
+	StatePerm    = "perm"    // warm violet: needs quick permission approval
+	StateErr     = "err"     // coral red: actual failure (network/API/upstream/crash)
 )
 
 type Session struct {
@@ -128,29 +127,17 @@ func (s *Session) ResumeIfCompleted() {
 	}
 }
 
-// EffectiveState applies two-stage readiness with the automatic sweep cadence:
-//   - err (coral red), perm (warm violet), and ask (amber) surface immediately.
-//   - ready finished during the active sweep countdown displays as ready_quiet
-//     (honestly stopped with a dim green hairline, no spinner, no background lift).
-//   - once sweep opens (lastSweepAt >= completed_at), ready lifts into highlighted sage green.
-//   - working stays soft steel-blue; idle stays dim warm gray.
-func (s Session) EffectiveState(lastSweepAt time.Time) string {
+// EffectiveState displays an acknowledged completion as idle without losing its reply.
+func (s Session) EffectiveState() string {
 	switch s.RawState {
-	case StateErr, StatePerm, StateAsk:
+	case StateWorking, StateErr, StatePerm, StateAsk:
 		return s.RawState
 	case StateReady:
-		if s.SeenAfterComplete {
-			return StateIdle
+		if !s.SeenAfterComplete {
+			return StateReady
 		}
-		if s.CompletedAt != nil && s.CompletedAt.After(lastSweepAt) {
-			return StateReadyQuiet
-		}
-		return StateReady
-	case StateWorking:
-		return StateWorking
-	default:
-		return StateIdle
 	}
+	return StateIdle
 }
 
 func NewID() string {

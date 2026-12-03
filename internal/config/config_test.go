@@ -3,10 +3,29 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/qixuan/atc/internal/config"
 )
+
+func TestLegacySweepSettingIsIgnoredAndDroppedOnSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("sweep_minutes = 60\ndefault_agent = 'codex'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFrom(path)
+	if err != nil || cfg.DefaultAgent != "codex" {
+		t.Fatalf("load legacy config: default agent %q, error %v", cfg.DefaultAgent, err)
+	}
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), "sweep_minutes") || !strings.Contains(string(data), `default_agent = "codex"`) {
+		t.Fatalf("saved config: %s, error %v", data, err)
+	}
+}
 
 func TestAddAndRemoveSector(t *testing.T) {
 	tmp := t.TempDir()
@@ -20,7 +39,7 @@ func TestAddAndRemoveSector(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
+	if err := config.Save(cfgPath, config.Config{DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +85,7 @@ func TestPerAgentProxyResolutionAndPersistence(t *testing.T) {
 
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.toml")
-	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
+	if err := config.Save(cfgPath, config.Config{DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
 		t.Fatal(err)
 	}
 
