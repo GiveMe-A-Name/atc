@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	maxReplySummaryRunes = 120
+	maxReplySummaryRunes = 40
 	maxTranscriptTail    = 256 * 1024
 )
 
