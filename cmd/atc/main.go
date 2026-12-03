@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -213,13 +212,12 @@ func runList(args []string) error {
 		fmt.Println("no active ATC sessions")
 		return nil
 	}
-	now := time.Now()
 	for _, s := range sessions {
 		reason := ""
 		if s.Reason != "" {
 			reason = " (" + s.Reason + ")"
 		}
-		fmt.Printf("%-10s %-14s %-8s %-20s %-6s%s\n", s.ID, s.Sector, s.Agent, s.Title, s.EffectiveState(now), reason)
+		fmt.Printf("%-10s %-14s %-8s %-20s %-6s%s\n", s.ID, s.Sector, s.Agent, s.Title, s.EffectiveState(), reason)
 	}
 	return nil
 }
@@ -437,10 +435,10 @@ TUI Keybindings:
 Status Indicators (hook-driven; zmx tracks liveness):
   –  idle       Newly opened or inspected
   ⠋  working    Actively running a turn
-  ✓  ready      Completed; stays dim during sweep countdown, highlights when sweep opens
-  !  confirm    Needs user confirmation (real-time alert, bypasses sweep)
-  ?  perm       Waiting on permission approval (real-time alert, bypasses sweep)
-  ×  err        Error or failed turn (real-time alert, bypasses sweep)
+  ✓  ready      New result; highlighted until seen
+  !  confirm    Needs user confirmation
+  ?  perm       Waiting on permission approval
+  ×  err        Error or failed turn
 
 Files & Sessions:
   Config     ~/.config/atc/config.toml ($XDG_CONFIG_HOME/atc/config.toml)

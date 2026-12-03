@@ -31,18 +31,15 @@ const (
 	colTitleNorm  = lipgloss.Color("#9E9690")
 	colTitleDone  = lipgloss.Color("#CFC8C0")
 	colDim        = lipgloss.Color("#59524E")
-	colClock      = lipgloss.Color("#6B625E")
 
-	colIdleBar        = lipgloss.Color("#322D2B")
-	colWorkBar        = lipgloss.Color("#5C97C9")
-	colReadyQuietBar  = lipgloss.Color("#365944")
-	colReadyQuietMeta = lipgloss.Color("#4B6B58")
-	colReadyBar       = lipgloss.Color("#63C48A")
-	colReadyMeta      = lipgloss.Color("#73BD90")
-	colReadyBg        = lipgloss.Color("#16251D")
-	colAskBar         = lipgloss.Color("#E5A43B")
-	colPermBar        = lipgloss.Color("#B78BFA")
-	colErrBar         = lipgloss.Color("#E05A5A")
+	colIdleBar   = lipgloss.Color("#322D2B")
+	colWorkBar   = lipgloss.Color("#5C97C9")
+	colReadyBar  = lipgloss.Color("#63C48A")
+	colReadyMeta = lipgloss.Color("#73BD90")
+	colReadyBg   = lipgloss.Color("#16251D")
+	colAskBar    = lipgloss.Color("#E5A43B")
+	colPermBar   = lipgloss.Color("#B78BFA")
+	colErrBar    = lipgloss.Color("#E05A5A")
 
 	colFocusRunBar = lipgloss.Color("#F0E6DC")
 	colFocusMeta   = lipgloss.Color("#B5ACA4")
@@ -71,7 +68,7 @@ const (
 	modeConfirmClose
 )
 
-type TickMsg time.Time
+type TickMsg struct{}
 type reconcileMsg struct{}
 type SessionsChangedMsg struct{}
 type AttachDoneMsg struct {
@@ -98,11 +95,7 @@ type Model struct {
 	agentIdx     int
 	cardsFocused bool
 
-	// Automatic silent sweep reservoir + subtle working spinner
-	sweepInterval time.Duration
-	lastSweepAt   time.Time
-	now           time.Time
-	spinIdx       int
+	spinIdx int
 
 	mode        mode
 	sectorInput string
@@ -122,25 +115,17 @@ type Model struct {
 }
 
 func New(cfg config.Config, cfgPath string, store *state.Store) Model {
-	now := time.Now()
-	interval := time.Duration(cfg.SweepMinutes) * time.Minute
-	if interval <= 0 {
-		interval = 20 * time.Minute
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	watchCh, _ := store.Watch(ctx)
 
 	m := Model{
-		cfg:           cfg,
-		cfgPath:       cfgPath,
-		store:         store,
-		bySector:      make(map[string][]state.Session),
-		sweepInterval: interval,
-		lastSweepAt:   now,
-		now:           now,
-		lastAgent:     cfg.DefaultAgent,
-		watchCh:       watchCh,
-		cancel:        cancel,
+		cfg:       cfg,
+		cfgPath:   cfgPath,
+		store:     store,
+		bySector:  make(map[string][]state.Session),
+		lastAgent: cfg.DefaultAgent,
+		watchCh:   watchCh,
+		cancel:    cancel,
 	}
 	m.reloadSessions()
 	return m
@@ -162,8 +147,8 @@ func (m Model) Init() tea.Cmd {
 }
 
 func tickCmd() tea.Cmd {
-	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg {
-		return TickMsg(t)
+	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg {
+		return TickMsg{}
 	})
 }
 
@@ -283,12 +268,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case TickMsg:
-		m.now = time.Time(msg)
 		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
-		if m.now.Sub(m.lastSweepAt) >= m.sweepInterval {
-			// Automatic sweep gate opens: reveal all batched `ready` completions and start next silent cycle.
-			m.lastSweepAt = m.now
-		}
 		return m, tickCmd()
 
 	case reconcileMsg:
@@ -946,21 +926,15 @@ func countLabel(n int, noun string) string {
 
 func (m Model) renderTopBar(w int) string {
 	base := lipgloss.NewStyle().Background(colCanvas)
-	left := base.Foreground(colTitleHi).Bold(true).Render("ATC") +
-		base.Foreground(colTitleNorm).Render("  "+countLabel(len(m.cfg.Sectors), "workspace")+" · "+countLabel(len(m.sessions), "agent"))
-	rem := max(time.Duration(0), m.sweepInterval-m.now.Sub(m.lastSweepAt))
-	right := base.Foreground(colClock).Render(fmt.Sprintf("sweep %02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60))
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 1 {
-		left = base.Foreground(colTitleHi).Bold(true).Render("ATC")
-		gap = max(1, w-lipgloss.Width(left)-lipgloss.Width(right))
+	title := base.Foreground(colTitleHi).Bold(true).Render("ATC")
+	counts := base.Foreground(colTitleNorm).Render("  " + countLabel(len(m.cfg.Sectors), "workspace") + " · " + countLabel(len(m.sessions), "agent"))
+	if lipgloss.Width(title+counts) <= w {
+		title += counts
 	}
-	return base.MaxWidth(w).Render(left + base.Render(strings.Repeat(" ", gap)) + right)
+	return base.Width(w).MaxWidth(w).Render(title)
 }
 
 func (m Model) renderTask(s state.Session, width int, focused bool) string {
-	eff := s.EffectiveState(m.lastSweepAt)
-
 	bg := lipgloss.Color("#1C1A19")
 	barChar := "│"
 	barColor := colIdleBar
@@ -969,7 +943,7 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	cueColor := colFocusRunBar
 	subText := "– " + s.Agent
 
-	switch eff {
+	switch s.EffectiveState() {
 	case state.StateWorking:
 		barColor = colWorkBar
 		subText = spinnerFrames[m.spinIdx] + " " + s.Agent
@@ -977,18 +951,6 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 			bg = colFocusWorkBg
 			metaColor = colWorkBar
 			cueColor = colWorkBar
-		}
-	case state.StateReadyQuiet:
-		barColor = colReadyQuietBar
-		cueColor = colReadyBar
-		subText = "✓ " + s.Agent
-		if s.LastReply != "" {
-			subText += " · " + s.LastReply
-		}
-		if focused {
-			bg = colFocusReadyBg
-			barColor = colReadyBar
-			metaColor = colReadyMeta
 		}
 	case state.StateReady:
 		barChar = "▌"

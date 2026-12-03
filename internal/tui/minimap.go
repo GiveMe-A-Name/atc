@@ -103,11 +103,9 @@ func (m Model) renderWorkspace(index, width int) (string, int) {
 }
 
 func (m Model) mapMarker(task state.Session, style lipgloss.Style) (string, lipgloss.Style) {
-	switch task.EffectiveState(m.lastSweepAt) {
+	switch task.EffectiveState() {
 	case state.StateWorking:
 		return spinnerFrames[m.spinIdx], style.Foreground(colWorkBar)
-	case state.StateReadyQuiet:
-		return "✓", style.Foreground(colReadyQuietMeta)
 	case state.StateReady:
 		return "✓", style.Foreground(lipgloss.Color("#A0F5AE")).Background(lipgloss.Color("#20392B")).Bold(true)
 	case state.StateAsk:
