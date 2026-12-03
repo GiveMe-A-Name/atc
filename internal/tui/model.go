@@ -208,8 +208,9 @@ func (m *Model) reloadSessions() {
 
 func (m *Model) clampCursor() {
 	m.workspaceIdx = max(0, min(m.workspaceIdx, len(m.cfg.Sectors)-1))
-	m.agentIdx = max(0, min(m.agentIdx, len(m.sectorTasks(m.workspaceIdx))-1))
-	if len(m.cfg.Sectors) == 0 {
+	count := len(m.sectorTasks(m.workspaceIdx))
+	m.agentIdx = max(0, min(m.agentIdx, count-1))
+	if count == 0 {
 		m.cardsFocused = false
 	}
 }
@@ -229,8 +230,27 @@ func (m Model) focusedSession() (state.Session, bool) {
 	return tasks[m.agentIdx], true
 }
 
+func (m *Model) focusFirstCard() {
+	m.agentIdx = 0
+	m.cardsFocused = len(m.sectorTasks(m.workspaceIdx)) > 0
+}
+
+func (m *Model) cycleSelection(step int) {
+	if m.cardsFocused {
+		count := len(m.sectorTasks(m.workspaceIdx))
+		m.agentIdx = (m.agentIdx + step + count) % count
+	} else if count := len(m.cfg.Sectors); count > 0 {
+		m.workspaceIdx = (m.workspaceIdx + step + count) % count
+		m.agentIdx = 0
+	}
+}
+
 func (m *Model) moveCursor(dx, dy int) {
 	if m.cardsFocused {
+		if dy < 0 && m.agentIdx == 0 {
+			m.cardsFocused = false
+			return
+		}
 		m.agentIdx += dy
 		m.clampCursor()
 		return
@@ -239,6 +259,10 @@ func (m *Model) moveCursor(dx, dy int) {
 	cols := mapColumns(m.contentWidth())
 	col := m.workspaceIdx%cols + dx
 	target := m.workspaceIdx + dx + dy*cols
+	if dy > 0 && target >= len(m.cfg.Sectors) {
+		m.focusFirstCard()
+		return
+	}
 	if col < 0 || col >= cols || target < 0 || target >= len(m.cfg.Sectors) {
 		return
 	}
@@ -338,10 +362,12 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.moveCursor(0, 1)
 	case "k", "up":
 		m.moveCursor(0, -1)
-	case "tab", "shift+tab":
-		if len(m.cfg.Sectors) > 0 {
-			m.cardsFocused = !m.cardsFocused
-		}
+	case "tab":
+		m.cycleSelection(1)
+	case "shift+tab":
+		m.cycleSelection(-1)
+	case `ctrl+\`:
+		m.cardsFocused = false
 	case "n":
 		if len(m.cfg.Sectors) == 0 {
 			m.statusMsg = "no sectors — press N to add one"
@@ -387,8 +413,12 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter":
+		if !m.cardsFocused {
+			m.focusFirstCard()
+			return m, nil
+		}
 		s, ok := m.focusedSession()
-		if !m.cardsFocused || !ok {
+		if !ok {
 			return m, nil
 		}
 		cmd, err := zmx.Attach(s.ID)
@@ -880,9 +910,9 @@ func (m Model) renderBottomBar(innerW int) string {
 	if m.statusMsg != "" {
 		return lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(truncateWidth(m.statusMsg, innerW))
 	}
-	hints := renderHint("Tab", "agents") + renderHint("hjkl", "workspace")
+	hints := renderHint("hjkl", "workspace") + renderHint("Enter", "cards") + renderHint("Tab", "next")
 	if m.cardsFocused {
-		hints = renderHint("Tab", "map") + renderHint("j/k", "agent") + renderHint("Enter", "attach") + renderHint("x", "close")
+		hints = renderHint("j/k", "agent") + renderHint(`Ctrl+\`, "map") + renderHint("Tab", "next") + renderHint("Enter", "attach") + renderHint("x", "close")
 	}
 	hints += renderHint("n", "new") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
 	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)

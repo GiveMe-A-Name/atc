@@ -156,6 +156,11 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	}
 	key("\x1c")
 	expect("Test hook ownership")
+	// The first Ctrl+backslash detaches zmx. The next one returns to the map.
+	key("\x1c")
+	expect("hjkl")
+	key("\r")
+	expect(`Ctrl+\`)
 	key("\r")
 	expect("AGENT-ONLINE:value with spaces")
 	key("hello\r")
