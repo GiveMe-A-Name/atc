@@ -309,7 +309,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if !cur.SeenAfterComplete && (cur.RawState == state.StateReady || cur.RawState == "ok") {
 					_, _ = m.store.Update(msg.SessionID, func(s *state.Session) {
 						if s.UpdatedAt.Equal(cur.UpdatedAt) {
-							s.SeenAfterComplete = true
+							s.MarkSeen()
 						}
 					})
 				}

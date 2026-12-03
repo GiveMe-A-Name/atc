@@ -238,8 +238,45 @@ func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.RawState != tc.want || (tc.want == state.StateWorking && got.CompletedAt != nil) {
-				t.Fatalf("after %s: state=%s completed=%v, want %s", tc.event, got.RawState, got.CompletedAt, tc.want)
+			if got.RawState != tc.want || (tc.want != state.StateReady && (got.CompletedAt != nil || got.SeenAfterComplete)) {
+				t.Fatalf("after %s: state=%s completed=%v seen=%v, want %s", tc.event, got.RawState, got.CompletedAt, got.SeenAfterComplete, tc.want)
+			}
+		})
+	}
+}
+
+func TestBlockingTransitionsClearCompletionMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, event, payload, wantState, wantReason string
+	}{
+		{"permission clears completion", "claude", "PermissionRequest", `{}`, state.StatePerm, "permission"},
+		{"ask clears completion", "agy", "PreToolUse", `{"toolCall":{"name":"ask_question"}}`, state.StateAsk, "confirm"},
+		{"error clears completion", "codex", "Stop", `{"error":"HTTP 429 rate limit"}`, state.StateErr, "rate limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := state.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			doneAt := time.Now().Add(-time.Minute)
+			if err := store.Save(state.Session{
+				ID:                "s1",
+				Agent:             tc.agent,
+				RawState:          state.StateReady,
+				CompletedAt:       &doneAt,
+				SeenAfterComplete: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := hooks.Handle(store, tc.agent, tc.event, "s1", strings.NewReader(tc.payload)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.Load("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.RawState != tc.wantState || got.Reason != tc.wantReason || got.CompletedAt != nil || got.SeenAfterComplete {
+				t.Fatalf("after %s: got %+v, want state=%s reason=%q with cleared completion metadata", tc.event, got, tc.wantState, tc.wantReason)
 			}
 		})
 	}

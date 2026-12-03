@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -30,6 +31,14 @@ var (
 		{"SetColorProfile", "assert visible behavior in View(), not lipgloss color-profile internals"},
 	}
 
+	// Session status fields owned exclusively by state.Session transition methods.
+	ownedSessionStateFields = map[string]bool{
+		"RawState":          true,
+		"Reason":            true,
+		"CompletedAt":       true,
+		"SeenAfterComplete": true,
+	}
+
 	allowDirectiveRe = regexp.MustCompile(`//\s*testguard:allow\s+.+\s+expires:(\d{4}-\d{2}-\d{2})\s+approved:\S+`)
 )
 
@@ -57,14 +66,19 @@ func TestRepoTestDiscipline(t *testing.T) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+
+		if strings.HasSuffix(d.Name(), ".go") && !strings.HasSuffix(d.Name(), "_test.go") {
+			violations = append(violations, checkProductionSource(fset, path, rel)...)
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
 
 		// Rule 1: No direct unit test files inside internal plumbing packages.
 		dir := filepath.ToSlash(filepath.Dir(rel))
@@ -116,6 +130,62 @@ func TestRepoTestDiscipline(t *testing.T) {
 	if len(violations) > 0 {
 		t.Fatalf("test discipline violations found:\n- %s", strings.Join(violations, "\n- "))
 	}
+}
+
+func checkProductionSource(fset *token.FileSet, path, rel string) []string {
+	var violations []string
+	file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	if err != nil {
+		return []string{rel + ": failed to parse Go source: " + err.Error()}
+	}
+
+	// Rule 4: Only internal/state may directly mutate session status fields.
+	// Callers outside internal/state must use state.Session transition methods
+	// (SetIdle, SetWorking, SetReady, SetAsk, SetPerm, SetErr, MarkSeen, ResumeIfCompleted).
+	if !strings.HasPrefix(rel, "internal/state/") {
+		ast.Inspect(file, func(n ast.Node) bool {
+			assign, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+			for _, lhs := range assign.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || !ownedSessionStateFields[sel.Sel.Name] {
+					continue
+				}
+				pos := fset.Position(sel.Pos())
+				violations = append(violations,
+					rel+":"+itoa(pos.Line)+": direct write to ."+sel.Sel.Name+
+						" outside internal/state — use state.Session transition methods "+
+						"(SetIdle, SetWorking, SetReady, SetAsk, SetPerm, SetErr, MarkSeen, ResumeIfCompleted) instead (see AGENTS.md)")
+			}
+			return true
+		})
+	}
+
+	// Rule 5: TUI must derive agent status from hook events, never by scraping zmx terminal output.
+	if strings.HasPrefix(rel, "internal/tui/") {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkgIdent, ok := sel.X.(*ast.Ident)
+			if ok && pkgIdent.Name == "zmx" && (sel.Sel.Name == "CaptureTail" || sel.Sel.Name == "History") {
+				pos := fset.Position(sel.Pos())
+				violations = append(violations,
+					rel+":"+itoa(pos.Line)+": forbidden zmx."+sel.Sel.Name+
+						" in internal/tui — agent status must come exclusively from hook events, not terminal output scraping (see AGENTS.md)")
+			}
+			return true
+		})
+	}
+
+	return violations
 }
 
 func isAllowedLine(line string, now time.Time) bool {

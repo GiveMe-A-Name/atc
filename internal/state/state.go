@@ -46,6 +46,79 @@ type Session struct {
 	PendingToolAt     *time.Time `json:"pending_tool_at,omitempty"`
 }
 
+// State transition methods are the single owner of Session status fields so callers
+// cannot leave stale Reason, CompletedAt, or SeenAfterComplete values behind.
+
+func (s *Session) SetIdle() {
+	s.RawState = StateIdle
+	s.Reason = ""
+	s.CompletedAt = nil
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
+}
+
+func (s *Session) SetWorking() {
+	s.RawState = StateWorking
+	s.Reason = ""
+	s.CompletedAt = nil
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
+}
+
+func (s *Session) SetReady(at time.Time) {
+	s.RawState = StateReady
+	s.Reason = ""
+	t := at
+	s.CompletedAt = &t
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
+}
+
+func (s *Session) SetAsk(reason string) {
+	s.RawState = StateAsk
+	s.Reason = strings.TrimSpace(reason)
+	if s.Reason == "" {
+		s.Reason = "confirm"
+	}
+	s.CompletedAt = nil
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
+}
+
+func (s *Session) SetPerm(reason string) {
+	s.RawState = StatePerm
+	s.Reason = strings.TrimSpace(reason)
+	if s.Reason == "" {
+		s.Reason = "permission"
+	}
+	s.CompletedAt = nil
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
+}
+
+func (s *Session) SetErr(reason string) {
+	s.RawState = StateErr
+	s.Reason = strings.TrimSpace(reason)
+	if s.Reason == "" {
+		s.Reason = "error"
+	}
+	s.CompletedAt = nil
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
+}
+
+func (s *Session) MarkSeen() {
+	if s.RawState == StateReady || s.RawState == "ok" {
+		s.SeenAfterComplete = true
+	}
+}
+
+func (s *Session) ResumeIfCompleted() {
+	if s.RawState == StateReady || s.RawState == "ok" {
+		s.SetWorking()
+	}
+}
+
 // EffectiveState applies two-stage readiness with the automatic sweep cadence:
 //   - err (coral red), perm (warm violet), and ask (amber) surface immediately.
 //   - ready finished during the active sweep countdown displays as ready_quiet
