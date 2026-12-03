@@ -306,10 +306,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Acknowledging a completion changes its display, not the hook-reported state.
 		if msg.Err == nil && msg.SessionID != "" {
 			if cur, err := m.store.Load(msg.SessionID); err == nil {
-				if !cur.SeenAfterComplete && (cur.RawState == state.StateReady || cur.RawState == "ok") {
+				if !cur.SeenAfterComplete && cur.RawState == state.StateReady {
 					_, _ = m.store.Update(msg.SessionID, func(s *state.Session) {
 						if s.UpdatedAt.Equal(cur.UpdatedAt) {
-							s.SeenAfterComplete = true
+							s.MarkSeen()
 						}
 					})
 				}
@@ -834,9 +834,6 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	}
 
 	title := strings.TrimSpace(s.Title)
-	if title == "new" {
-		title = ""
-	}
 
 	cueW := 0
 	if focused {

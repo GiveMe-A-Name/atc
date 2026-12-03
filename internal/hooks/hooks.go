@@ -95,31 +95,26 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	// Universal explicit test/manual states (e.g. `atc hook claude idle|working|ready|ask|perm|err`)
 	switch ev {
 	case "idle":
-		setActivity(s, state.StateIdle)
+		s.SetIdle()
 		return
 	case "run", "running", "working", "userpromptsubmit", "preinvocation":
-		setActivity(s, state.StateWorking)
+		s.SetWorking()
 		return
 	case "err", "error":
-		s.RawState = state.StateErr
-		s.Reason = classifyErrorReason(firstString(payload, "error", "message", "reason"))
+		reason := classifyErrorReason(firstString(payload, "error", "message", "reason"))
 		if code, ok := payload["exit_code"].(float64); ok && code > 0 {
-			s.Reason = fmt.Sprintf("exit %.0f", code)
+			reason = fmt.Sprintf("exit %.0f", code)
 		}
-		s.PendingToolAt = nil
+		s.SetErr(reason)
 		return
 	case "perm", "permission", "permissionrequest":
-		s.RawState = state.StatePerm
-		s.Reason = "permission"
-		s.PendingToolAt = nil
+		s.SetPerm("permission")
 		return
 	case "ask", "confirm":
-		s.RawState = state.StateAsk
-		s.Reason = "confirm"
-		s.PendingToolAt = nil
+		s.SetAsk("confirm")
 		return
 	case "ok", "done", "ready":
-		markCompleted(s, now)
+		s.SetReady(now)
 		return
 	}
 
@@ -128,58 +123,50 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	case "claude":
 		switch ev {
 		case "pretooluse":
-			resumeCompleted(s)
+			s.ResumeIfCompleted()
 		case "notification":
 			ntype := strings.ToLower(firstString(payload, "notification_type", "type", "matcher", "message"))
 			if strings.Contains(ntype, "error") || strings.Contains(ntype, "fail") {
-				s.RawState = state.StateErr
-				s.Reason = classifyErrorReason(ntype)
+				s.SetErr(classifyErrorReason(ntype))
 			} else if strings.Contains(ntype, "permission") {
-				s.RawState = state.StatePerm
-				s.Reason = "permission"
+				s.SetPerm("permission")
 			} else {
-				s.RawState = state.StateAsk
-				s.Reason = "confirm"
+				s.SetAsk("confirm")
 			}
 		case "stop":
 			// Claude reports in-flight work separately from future scheduled wakeups.
 			backgroundTasks, _ := payload["background_tasks"].([]any)
 			if errMsg := extractError(payload); errMsg != "" {
-				s.RawState = state.StateErr
-				s.Reason = classifyErrorReason(errMsg)
+				s.SetErr(classifyErrorReason(errMsg))
 			} else if len(backgroundTasks) > 0 {
-				setActivity(s, state.StateWorking)
+				s.SetWorking()
 			} else {
-				markCompleted(s, now)
+				s.SetReady(now)
 			}
 		}
 
 	case "codex":
 		switch ev {
 		case "premodelrequest":
-			resumeCompleted(s)
+			s.ResumeIfCompleted()
 		case "notification":
 			msg := strings.ToLower(firstString(payload, "type", "notification_type", "message"))
 			if strings.Contains(msg, "error") || strings.Contains(msg, "fail") {
-				s.RawState = state.StateErr
-				s.Reason = classifyErrorReason(msg)
+				s.SetErr(classifyErrorReason(msg))
 			} else if strings.Contains(msg, "permission") || strings.Contains(msg, "approval") {
-				s.RawState = state.StatePerm
-				s.Reason = "permission"
+				s.SetPerm("permission")
 			} else {
-				s.RawState = state.StateAsk
-				s.Reason = "confirm"
+				s.SetAsk("confirm")
 			}
 		case "stop":
 			if errMsg := extractError(payload); errMsg != "" {
-				s.RawState = state.StateErr
-				s.Reason = classifyErrorReason(errMsg)
+				s.SetErr(classifyErrorReason(errMsg))
 			} else {
-				markCompleted(s, now)
+				s.SetReady(now)
 			}
 		case "posttooluse":
 			if s.RawState == state.StatePerm || s.RawState == state.StateErr {
-				setActivity(s, state.StateWorking)
+				s.SetWorking()
 			}
 		}
 
@@ -188,26 +175,23 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 		case "pretooluse":
 			// Hooked specifically on ask_question matcher
 			if toolName := nestedToolName(payload); strings.Contains(strings.ToLower(toolName), "ask_question") {
-				s.RawState = state.StateAsk
-				s.Reason = "confirm"
+				s.SetAsk("confirm")
 			}
 		case "posttooluse":
 			if s.RawState == state.StateAsk || s.RawState == state.StatePerm || s.RawState == state.StateErr {
-				setActivity(s, state.StateWorking)
+				s.SetWorking()
 			}
-			s.PendingToolAt = nil
 		case "stop":
 			reason := strings.ToUpper(firstString(payload, "terminationReason"))
 			errMsg := firstString(payload, "error")
 			if reason == "ERROR" || errMsg != "" {
-				s.RawState = state.StateErr
-				s.Reason = classifyErrorReason(errMsg)
+				s.SetErr(classifyErrorReason(errMsg))
 			} else if idle, reported := payload["fullyIdle"].(bool); reported && !idle {
-				setActivity(s, state.StateWorking)
+				s.SetWorking()
 			} else if reason == "USER_CANCELED" {
-				setActivity(s, state.StateIdle)
+				s.SetIdle()
 			} else {
-				markCompleted(s, now)
+				s.SetReady(now)
 			}
 		}
 	}
@@ -229,29 +213,6 @@ func isCodexForegroundRequest(payload map[string]any) bool {
 	default:
 		return false
 	}
-}
-
-func resumeCompleted(s *state.Session) {
-	if s.RawState == state.StateReady || s.RawState == "ok" {
-		setActivity(s, state.StateWorking)
-	}
-}
-
-func setActivity(s *state.Session, activity string) {
-	s.RawState = activity
-	s.Reason = ""
-	s.CompletedAt = nil
-	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
-}
-
-func markCompleted(s *state.Session, now time.Time) {
-	s.RawState = state.StateReady
-	s.Reason = ""
-	t := now
-	s.CompletedAt = &t
-	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func parseJSON(r io.Reader) map[string]any {
