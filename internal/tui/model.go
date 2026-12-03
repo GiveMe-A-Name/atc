@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,6 +82,9 @@ type SessionsChangedMsg struct{}
 type AttachDoneMsg struct {
 	SessionID string
 	Err       error
+}
+type ShellDoneMsg struct {
+	Err error
 }
 
 type Model struct {
@@ -317,6 +322,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case ShellDoneMsg:
+		if msg.Err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(msg.Err, &exitErr) {
+				m.statusMsg = msg.Err.Error()
+			}
+		}
+		m.reloadSessions()
+		return m, nil
+
 	case tea.KeyMsg:
 		m.statusMsg = ""
 		switch m.mode {
@@ -375,6 +390,9 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.mode = modeSpawn
 		return m, nil
+
+	case "t":
+		return m.openShell()
 
 	case "N":
 		m.mode = modeAddSector
@@ -581,6 +599,44 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) attach(id string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return AttachDoneMsg{SessionID: id, Err: err}
+	})
+}
+
+func (m Model) openShell() (tea.Model, tea.Cmd) {
+	if len(m.cfg.Sectors) == 0 {
+		m.statusMsg = "no sectors — press N to add one"
+		return m, nil
+	}
+	sec := m.cfg.Sectors[m.workspaceIdx]
+	info, err := os.Stat(sec.Path)
+	if err != nil {
+		m.statusMsg = fmt.Sprintf("workspace not found: %s", sec.Path)
+		return m, nil
+	}
+	if !info.IsDir() {
+		m.statusMsg = fmt.Sprintf("not a directory: %s", sec.Path)
+		return m, nil
+	}
+	shell := strings.TrimSpace(os.Getenv("SHELL"))
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	shellPath, err := exec.LookPath(shell)
+	if err != nil {
+		m.statusMsg = fmt.Sprintf("shell not found: %s", shell)
+		return m, nil
+	}
+	const wrapper = `printf '\033[2m[atc: %s] exit or Ctrl-D to return\033[0m\n' "$2"
+exec "$1"`
+	cmd := exec.Command("/bin/sh", "-c", wrapper, "atc", shellPath, sec.Name)
+	cmd.Dir = sec.Path
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return key == "ATC_SECTOR" || key == "ATC_SESSION_ID" || key == "ATC_AGENT"
+	})
+	cmd.Env = append(env, "ATC_SECTOR="+sec.Name)
+	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return ShellDoneMsg{Err: err}
 	})
 }
 
@@ -914,7 +970,7 @@ func (m Model) renderBottomBar(innerW int) string {
 	if m.cardsFocused {
 		hints = renderHint("j/k", "agent") + renderHint(`Ctrl+\`, "map") + renderHint("Tab", "next") + renderHint("Enter", "attach") + renderHint("x", "close")
 	}
-	hints += renderHint("n", "new") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
+	hints += renderHint("n", "new") + renderHint("t", "shell") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
 	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)
 }
 
