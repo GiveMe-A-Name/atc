@@ -92,7 +92,8 @@ func (m Model) renderWorkspace(index, width int) (string, int) {
 		if i%perLine > 0 {
 			lines[line] += base.Render(" ")
 		}
-		lines[line] += m.mapMarker(task, base)
+		symbol, style := m.mapMarker(task, base)
+		lines[line] += style.Render(symbol)
 	}
 	cursorLine := 0
 	if selected && m.cardsFocused {
@@ -101,22 +102,22 @@ func (m Model) renderWorkspace(index, width int) (string, int) {
 	return base.Width(width).MaxWidth(width).Render(strings.Join(lines, "\n")), cursorLine
 }
 
-func (m Model) mapMarker(task state.Session, style lipgloss.Style) string {
+func (m Model) mapMarker(task state.Session, style lipgloss.Style) (string, lipgloss.Style) {
 	switch task.EffectiveState(m.lastSweepAt) {
 	case state.StateWorking:
-		return style.Foreground(colWorkBar).Render(spinnerFrames[m.spinIdx])
+		return spinnerFrames[m.spinIdx], style.Foreground(colWorkBar)
 	case state.StateReadyQuiet:
-		return style.Foreground(colReadyQuietMeta).Render("✓")
+		return "✓", style.Foreground(colReadyQuietMeta)
 	case state.StateReady:
-		return style.Foreground(lipgloss.Color("#A0F5AE")).Background(lipgloss.Color("#20392B")).Bold(true).Render("✓")
+		return "✓", style.Foreground(lipgloss.Color("#A0F5AE")).Background(lipgloss.Color("#20392B")).Bold(true)
 	case state.StateAsk:
-		return style.Foreground(colAskBar).Bold(true).Render("!")
+		return "!", style.Foreground(colAskBar).Bold(true)
 	case state.StatePerm:
-		return style.Foreground(colPermBar).Bold(true).Render("?")
+		return "?", style.Foreground(colPermBar).Bold(true)
 	case state.StateErr:
-		return style.Foreground(colErrBar).Bold(true).Render("×")
+		return "×", style.Foreground(colErrBar).Bold(true)
 	default:
-		return style.Foreground(colTitleNorm).Render("–")
+		return "–", style.Foreground(colTitleNorm)
 	}
 }
 

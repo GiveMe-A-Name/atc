@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 
 	"github.com/qixuan/atc/internal/state"
@@ -22,9 +23,8 @@ import (
 type sessionMinimap struct {
 	board         Model
 	current       string
-	ordered       []state.Session
-	index         int
 	currentLabel  string
+	agentCount    int
 	paintErr      error
 	out           io.Writer
 	width, height int
@@ -39,13 +39,11 @@ func (e *sessionExec) showMinimap() error {
 		m.board.lastSweepAt = m.board.lastSweepAt.Add(elapsed.Truncate(m.board.sweepInterval))
 	}
 	for i := range m.board.cfg.Sectors {
-		for j, s := range m.board.sectorTasks(i) {
-			if s.ID == m.current {
-				m.index = len(m.ordered)
-				m.currentLabel = fmt.Sprintf("%s #%d", mapText(s.Sector), j+1)
-			}
-			m.ordered = append(m.ordered, s)
-		}
+		m.agentCount += len(m.board.sectorTasks(i))
+	}
+	m.board.focusByID(m.current)
+	if s, ok := m.board.focusedSession(); ok && s.ID == m.current {
+		m.currentLabel = fmt.Sprintf("%s #%d", mapText(s.Sector), m.board.agentIdx+1)
 	}
 	m.width, m.height = m.board.width, m.board.height
 	if f, ok := e.stdin.(term.File); ok {
@@ -83,24 +81,31 @@ func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	step := 0
 	switch key.String() {
 	case "esc", "ctrl+t", "ctrl+c":
 		return m, tea.Quit
+	case "up", "k":
+		m.board.workspaceIdx--
+	case "down", "j":
+		m.board.workspaceIdx++
 	case "left", "h", "shift+tab":
-		step = -1
+		m.stepSession(-1)
 	case "right", "l", "tab":
-		step = 1
+		m.stepSession(1)
 	default:
 		return m, nil
 	}
-	if n := len(m.ordered); n > 0 {
-		m.index = (m.index + n + step) % n
-		if m.paintErr = m.paint(); m.paintErr != nil {
-			return m, tea.Quit
-		}
+	m.board.clampCursor()
+	if m.paintErr = m.paint(); m.paintErr != nil {
+		return m, tea.Quit
 	}
 	return m, nil
+}
+
+func (m *sessionMinimap) stepSession(step int) {
+	if n := len(m.board.sectorTasks(m.board.workspaceIdx)); n > 0 {
+		m.board.agentIdx = (m.board.agentIdx + n + step) % n
+	}
 }
 
 func (m *sessionMinimap) paint() error {
@@ -128,89 +133,146 @@ func mapText(s string) string {
 func (m *sessionMinimap) View() string { return "" }
 
 func (m *sessionMinimap) panel() string {
-	base := lipgloss.NewStyle().Background(colCanvas).Foreground(colTitleNorm)
+	base := lipgloss.NewStyle()
 	if m.width < 14 || m.height < 7 {
-		return base.Render(truncateWidth("Ctrl+T map · Esc", m.width))
+		return base.Render(ansi.Truncate("Ctrl+T map · Esc", m.width, "…"))
 	}
-	// Match the board's workspace columns at this terminal width.
-	cols := min(mapColumns(max(1, m.width-4)), max(1, len(m.board.cfg.Sectors)))
-	w := min(m.width-2, max(52, cols*15))
-	cellW := w / cols
-	header := base.Bold(true).Foreground(colTitleHi).Render("ATC") + base.Render("  "+countLabel(len(m.board.cfg.Sectors), "workspace")+" · "+countLabel(len(m.ordered), "agent"))
-	var selected state.Session
-	if len(m.ordered) > 0 {
-		selected = m.ordered[m.index]
+	w := min(m.width-2, 56)
+	count := len(m.board.cfg.Sectors)
+	// Reserve the header, two detail lines, help and the outer border. In
+	// short terminals, omit the separators before hiding workspace rows.
+	showLegend := m.height >= 10 && w >= 32
+	room := m.height - 6
+	if showLegend {
+		room--
 	}
-	rows, focusRow, currentRow := m.grid(base, cols, cellW, selected.ID)
-	hint := "[ ] current   ▸ inspecting   ← → browse   Esc close"
-	if w < 51 {
-		hint = "[ ] here  ▸ focus  ← →  Esc"
+	separated := room >= 2*min(count, 3)-1
+	limit := min(8, room)
+	if separated {
+		limit = min(8, (room+1)/2)
 	}
-	title, reply := m.detail(selected, base, w)
-	limit := min(len(rows), max(1, min(m.height-6, 8)))
-	start := max(0, focusRow-limit+1)
-	if m.currentLabel != "" && (currentRow < start || currentRow >= start+limit) {
-		header = base.Bold(true).Render("ATC") + base.Render("  [ ] "+truncateWidth(m.currentLabel, w-9))
+	start := max(0, m.board.workspaceIdx-limit+1)
+	lines := []string{""}
+	divider := base.Foreground(lipgloss.Color("8")).Render(strings.Repeat("─", w))
+	currentVisible := false
+	for i := start; i < min(count, start+limit); i++ {
+		if separated && i > start {
+			lines = append(lines, divider)
+		}
+		row, visible := m.workspaceRow(i, w, base)
+		lines = append(lines, row)
+		currentVisible = currentVisible || visible
 	}
-	lines := append([]string{header}, rows[start:start+limit]...)
-	lines = append(lines, title, base.Render(truncateWidth(reply, w)), base.Render(truncateWidth(hint, w)))
+	header := countLabel(count, "workspace") + " · " + countLabel(m.agentCount, "agent")
+	if !currentVisible && m.currentLabel != "" {
+		header = "[ ] " + m.currentLabel
+	}
+	lines[0] = base.Bold(true).Render("ATC") + base.Render("  "+ansi.Truncate(header, w-5, "…"))
+	title, reply := m.detail(w, base)
+	hint := "↑↓ workspace   ←→ session   Esc close"
+	if w < lipgloss.Width(hint) {
+		hint = "↑↓ ws  ←→ agent  Esc"
+	}
+	lines = append(lines, title, reply)
+	if showLegend {
+		lines = append(lines, base.Faint(true).Render("[ ] current session   ▸ inspecting"))
+	}
+	lines = append(lines, base.Faint(true).Render(ansi.Truncate(hint, w, "…")))
 	for i, line := range lines {
 		lines[i] = base.Width(w).MaxWidth(w).MaxHeight(1).Render(line)
 	}
-	return base.Border(lipgloss.RoundedBorder()).BorderForeground(colHairActive).Render(strings.Join(lines, "\n"))
+	return base.Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Render(strings.Join(lines, "\n"))
 }
 
-func (m *sessionMinimap) grid(base lipgloss.Style, cols, cellW int, selectedID string) ([]string, int, int) {
-	var rows []string
-	focusRow, currentRow := 0, -1
-	for first := 0; first < len(m.board.cfg.Sectors); first += cols {
-		var cells []string
-		for i := first; i < min(first+cols, len(m.board.cfg.Sectors)); i++ {
-			sec := m.board.cfg.Sectors[i]
-			tasks := m.board.sectorTasks(i)
-			cell := []string{base.Foreground(colTitleHi).Render(truncateWidth(mapText(sec.Name), cellW-1))}
-			perLine := max(1, cellW/5)
-			for j, s := range tasks {
-				if j%perLine == 0 {
-					cell = append(cell, "")
-				}
-				pos := len(cell) - 1
-				cue := " "
-				if s.ID == selectedID {
-					cue = "▸"
-					focusRow = len(rows) + pos
-				}
-				left, right := " ", " "
-				if s.ID == m.current {
-					left, right = "[", "]"
-					currentRow = len(rows) + pos
-				}
-				cell[pos] += base.Foreground(colAskBar).Render(cue) + base.Foreground(colTitleHi).Render(left) + m.board.mapMarker(s, base) + base.Foreground(colTitleHi).Render(right+" ")
+func (m *sessionMinimap) workspaceRow(i, w int, base lipgloss.Style) (string, bool) {
+	selected := i == m.board.workspaceIdx
+	row := base
+	prefix := "  "
+	if selected {
+		row = row.Background(colFocusAskBg).Foreground(colTitleFocus)
+		prefix = "▸ "
+	}
+	labelW := min(20, w/3)
+	name := ansi.Truncate(mapText(m.board.cfg.Sectors[i].Name), labelW-2, "…")
+	label := row.Width(labelW).Bold(selected).Render(prefix + name)
+	tasks := m.board.sectorTasks(i)
+	if len(tasks) == 0 {
+		return label + row.Width(w-labelW).Faint(true).Render("empty"), false
+	}
+	// Keep the inspected (or attached) marker in view for crowded workspaces.
+	at := 0
+	if selected {
+		at = m.board.agentIdx
+	} else {
+		for j, s := range tasks {
+			if s.ID == m.current {
+				at = j
+				break
 			}
-			cells = append(cells, base.Width(cellW).Render(strings.Join(cell, "\n")))
 		}
-		rows = append(rows, strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, cells...), "\n")...)
 	}
-	return rows, focusRow, currentRow
+	capacity := max(1, (w-labelW-2)/5)
+	start := max(0, at-capacity+1)
+	end := min(len(tasks), start+capacity)
+	left, right := " ", " "
+	if start > 0 {
+		left = "‹"
+	}
+	if end < len(tasks) {
+		right = "›"
+	}
+	var markers strings.Builder
+	markers.WriteString(row.Render(left))
+	currentVisible := false
+	for j := start; j < end; j++ {
+		s := tasks[j]
+		l, r := " ", " "
+		if s.ID == m.current {
+			l, r = "[", "]"
+			currentVisible = true
+		}
+		symbol, style := m.board.mapMarker(s, row)
+		if selected && j == m.board.agentIdx {
+			// Inverse video remains visible in monochrome terminals.
+			markers.WriteString(ansi.NewStyle(ansi.ReverseAttr).Styled("▸"+l+symbol+r) + row.Render(" "))
+		} else {
+			markers.WriteString(row.Render(" "+l) + style.Render(symbol) + row.Render(r+" "))
+		}
+	}
+	markers.WriteString(row.Render(right + strings.Repeat(" ", w-labelW-2-5*(end-start))))
+	return label + markers.String(), currentVisible
 }
 
-func (m *sessionMinimap) detail(selected state.Session, base lipgloss.Style, w int) (string, string) {
-	if selected.ID == "" {
-		return "No sessions", ""
+func (m *sessionMinimap) detail(w int, base lipgloss.Style) (string, string) {
+	s, ok := m.board.focusedSession()
+	if !ok {
+		return "▏ No sessions", "▏"
 	}
-
-	icon, color := agentIcon(selected.Agent)
-	status := selected.EffectiveState(m.board.lastSweepAt)
-	if status == state.StateReadyQuiet {
+	status := s.EffectiveState(m.board.lastSweepAt)
+	bg, accent := colFocusRunBg, colFocusMeta
+	switch status {
+	case state.StateReadyQuiet, state.StateReady:
+		bg, accent = colFocusReadyBg, colReadyBar
 		status = state.StateReady
+	case state.StateWorking:
+		bg, accent = colFocusWorkBg, colWorkBar
+	case state.StateAsk:
+		bg, accent = colFocusAskBg, colAskBar
+	case state.StatePerm:
+		bg, accent = colFocusPermBg, colPermBar
+	case state.StateErr:
+		bg, accent = colFocusErrBg, colErrBar
 	}
-	meta := mapText(selected.Agent) + " · " + status
-	name := truncateWidth(mapText(selected.Title), max(1, w-lipgloss.Width(meta)-5))
-	gap := max(1, w-lipgloss.Width(icon+" "+name+meta))
-	title := base.Foreground(color).Render(icon) + base.Foreground(colTitleHi).Render(" "+name) + base.Render(strings.Repeat(" ", gap)+meta)
-	reply := mapText(selected.LastReply)
+	card := base.Background(bg).Foreground(colTitleHi)
+	bar := card.Foreground(accent).Render("▌ ")
+	icon, color := agentIcon(s.Agent)
+	meta := ansi.Truncate(mapText(s.Agent)+" · "+status, w-4, "…")
+	name := ansi.Truncate(mapText(s.Title), max(0, w-5-lipgloss.Width(meta)), "…")
+	gap := max(0, w-4-lipgloss.Width(name+meta))
+	title := bar + card.Foreground(color).Render(icon) + ansi.NewStyle(ansi.BoldAttr).Styled(card.Render(" "+name)) + card.Foreground(accent).Render(strings.Repeat(" ", gap)+meta)
+	reply := mapText(s.LastReply)
 	if reply == "" {
-		reply = mapText(selected.Reason)
+		reply = mapText(s.Reason)
 	}
-	return title, reply
+	return title, bar + card.Width(w-2).Render(ansi.Truncate(reply, w-2, "…"))
 }
