@@ -240,8 +240,8 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m = um.(tui.Model)
 	view2 := m.View()
-	if !strings.Contains(view2, "█ ▸ ◈") || strings.Contains(view2, "█ ▸ ✻ task-one") {
-		t.Fatalf("expected focus highlight moved to codex card after j:\n%s", view2)
+	if !strings.Contains(view2, "█ ▸ ◈") || !strings.Contains(view2, "│   ✻ task-one") || !strings.Contains(view2, "│   ⠋ claude") {
+		t.Fatalf("expected focus on codex and a plain working card with its spinner:\n%s", view2)
 	}
 	m, _ = boardKey(m, `ctrl+\`)
 	if !strings.Contains(m.View(), "▸ alpha") || strings.Contains(m.View(), "█ ▸") {
