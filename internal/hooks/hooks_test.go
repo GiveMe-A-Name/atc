@@ -1,6 +1,9 @@
 package hooks_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -295,6 +298,7 @@ func TestBlockingTransitionsClearCompletionMetadata(t *testing.T) {
 				RawState:          state.StateReady,
 				CompletedAt:       &doneAt,
 				SeenAfterComplete: true,
+				LastReply:         "previous reply",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -305,9 +309,236 @@ func TestBlockingTransitionsClearCompletionMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.RawState != tc.wantState || got.Reason != tc.wantReason || got.CompletedAt != nil || got.SeenAfterComplete {
+			if got.RawState != tc.wantState || got.Reason != tc.wantReason || got.CompletedAt != nil || got.SeenAfterComplete || got.LastReply != "" {
 				t.Fatalf("after %s: got %+v, want state=%s reason=%q with cleared completion metadata", tc.event, got, tc.wantState, tc.wantReason)
 			}
 		})
 	}
+}
+
+func TestStopCapturesLastReplySummary(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("ATC_SESSION_ID", "")
+
+	t.Run("direct payload markdown cleanup and clearing on next turn", func(t *testing.T) {
+		store, err := state.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(state.Session{ID: "s1", Agent: "claude", Title: "Ship PR #2", RawState: state.StateWorking}); err != nil {
+			t.Fatal(err)
+		}
+		payload := `{"last_assistant_message":"## Summary\n\n- Pushed ` + "`feat/workspace-shell`" + ` and opened [PR #2](https://github.com/org/repo/pull/2).\n- **All tests** passed.\n` + "```sh\\ngo test ./...\\n```" + `"}`
+		if _, err := hooks.Handle(store, "claude", "Stop", "s1", strings.NewReader(payload)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Load("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Pushed feat/workspace-shell and opened PR #2. All tests passed."
+		if got.RawState != state.StateReady || got.Title != "Ship PR #2" || got.LastReply != want {
+			t.Fatalf("after Stop: state=%s title=%q reply=%q, want reply=%q", got.RawState, got.Title, got.LastReply, want)
+		}
+
+		// Starting a new turn clears the previous turn's reply summary.
+		if _, err := hooks.Handle(store, "claude", "UserPromptSubmit", "s1", strings.NewReader(`{"prompt":"Refactor config loader"}`)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ = store.Load("s1")
+		if got.RawState != state.StateWorking || got.LastReply != "" {
+			t.Fatalf("expected working turn to clear LastReply, got state=%s reply=%q", got.RawState, got.LastReply)
+		}
+	})
+
+	t.Run("agy Stop reads latest assistant response from transcriptPath", func(t *testing.T) {
+		store, err := state.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(state.Session{ID: "agy1", Agent: "agy", Title: "提交代码并提 PR", RawState: state.StateWorking}); err != nil {
+			t.Fatal(err)
+		}
+		transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+		lines := []string{
+			`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"旧问题"}`,
+			`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"旧回复"}`,
+			`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"提交并提 PR"}`,
+			`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"run_command"}]}`,
+			`{"type":"GENERIC","source":"MODEL","content":"tool output"}`,
+			`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"## 总结\n\n已完成提交并创建 PR：https://github.com/org/repo/pull/2"}`,
+		}
+		if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		payload := fmt.Sprintf(`{"terminationReason":"NO_TOOL_CALL","fullyIdle":true,"transcriptPath":%q}`, transcript)
+		if _, err := hooks.Handle(store, "agy", "Stop", "agy1", strings.NewReader(payload)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := store.Load("agy1")
+		want := "已完成提交并创建 PR：https://github.com/org/repo/pull/2"
+		if got.RawState != state.StateReady || got.LastReply != want {
+			t.Fatalf("after agy Stop: state=%s reply=%q, want %q", got.RawState, got.LastReply, want)
+		}
+	})
+
+	t.Run("transcript scan stops at user turn boundary", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, agent, field string
+			lines              []string
+		}{
+			{
+				name:  "agy USER_INPUT boundary",
+				agent: "agy",
+				field: "transcriptPath",
+				lines: []string{
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"previous turn reply"}`,
+					`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"new turn with no reply text"}`,
+					`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"run_command"}]}`,
+				},
+			},
+			{
+				name:  "codex response_item input_text boundary",
+				agent: "codex",
+				field: "transcript_path",
+				lines: []string{
+					`{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"older codex reply"}]}}`,
+					`{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"run build only"}]}}`,
+					`{"type":"response_item","payload":{"type":"function_call_output","output":"ok"}}`,
+				},
+			},
+			{
+				name:  "claude user text boundary after tool_result",
+				agent: "claude",
+				field: "transcript_path",
+				lines: []string{
+					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"older claude reply"}]}}`,
+					`{"type":"user","message":{"role":"user","content":"run script only"}}`,
+					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}`,
+					`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store, err := state.NewStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Save(state.Session{ID: "s1", Agent: tc.agent, RawState: state.StateWorking}); err != nil {
+					t.Fatal(err)
+				}
+				transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+				if err := os.WriteFile(transcript, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				payload := fmt.Sprintf(`{%q:%q}`, tc.field, transcript)
+				if _, err := hooks.Handle(store, tc.agent, "Stop", "s1", strings.NewReader(payload)); err != nil {
+					t.Fatal(err)
+				}
+				got, _ := store.Load("s1")
+				if got.LastReply != "" {
+					t.Fatalf("expected empty LastReply when latest turn has no assistant text, got %q", got.LastReply)
+				}
+			})
+		}
+	})
+
+	t.Run("strips ANSI escapes, falls back on empty direct summary, and tails large transcripts", func(t *testing.T) {
+		store, err := state.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(state.Session{ID: "s1", Agent: "agy", RawState: state.StateWorking}); err != nil {
+			t.Fatal(err)
+		}
+		// Direct camelCase payload with ANSI sequences and control chars.
+		if _, err := hooks.Handle(store, "agy", "Stop", "s1", strings.NewReader(
+			`{"lastAssistantMessage":"\u001b[32mOK\u001b[0m\u0007 build passed"}`,
+		)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := store.Load("s1")
+		if got.LastReply != "OK build passed" {
+			t.Fatalf("expected ANSI and control chars stripped, got %q", got.LastReply)
+		}
+
+		// Formatting-only direct field falls back to a >256 KiB transcript's tail.
+		transcript := filepath.Join(t.TempDir(), "large.jsonl")
+		padding := strings.Repeat("x", 300*1024)
+		body := fmt.Sprintf(
+			"{\"type\":\"PLANNER_RESPONSE\",\"source\":\"MODEL\",\"content\":\"%s\"}\n{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"check\"}\n{\"type\":\"PLANNER_RESPONSE\",\"source\":\"MODEL\",\"content\":\"Tail reply after 300KB\"}\n",
+			padding,
+		)
+		if err := os.WriteFile(transcript, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		payload := fmt.Sprintf(`{"lastAssistantMessage":"---","transcriptPath":%q}`, transcript)
+		if _, err := hooks.Handle(store, "agy", "Stop", "s1", strings.NewReader(payload)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ = store.Load("s1")
+		if got.LastReply != "Tail reply after 300KB" {
+			t.Fatalf("expected fallback to large transcript tail, got %q", got.LastReply)
+		}
+	})
+
+	t.Run("claude and codex transcripts extract latest assistant text", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, agent string
+			lines       []string
+			want        string
+		}{
+			{
+				name:  "claude transcript",
+				agent: "claude",
+				lines: []string{
+					`{"type":"user","message":{"role":"user","content":"run tests"}}`,
+					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}`,
+					`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`,
+					`{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"..."},{"type":"text","text":"All 42 tests passed."}]}}`,
+				},
+				want: "All 42 tests passed.",
+			},
+			{
+				name:  "codex event_msg transcript",
+				agent: "codex",
+				lines: []string{
+					`{"type":"event_msg","payload":{"type":"user_message","message":"push branch"}}`,
+					`{"type":"event_msg","payload":{"type":"agent_message","message":"Pushed feat/foo to origin."}}`,
+				},
+				want: "Pushed feat/foo to origin.",
+			},
+			{
+				name:  "codex response_item transcript",
+				agent: "codex",
+				lines: []string{
+					`{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"check diff"}]}}`,
+					`{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"No uncommitted changes left."}]}}`,
+				},
+				want: "No uncommitted changes left.",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store, err := state.NewStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Save(state.Session{ID: "s1", Agent: tc.agent, RawState: state.StateWorking}); err != nil {
+					t.Fatal(err)
+				}
+				transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+				if err := os.WriteFile(transcript, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				payload := fmt.Sprintf(`{"transcript_path":%q}`, transcript)
+				if _, err := hooks.Handle(store, tc.agent, "Stop", "s1", strings.NewReader(payload)); err != nil {
+					t.Fatal(err)
+				}
+				got, _ := store.Load("s1")
+				if got.LastReply != tc.want {
+					t.Fatalf("got LastReply=%q, want %q", got.LastReply, tc.want)
+				}
+			})
+		}
+	})
 }

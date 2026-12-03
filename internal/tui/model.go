@@ -422,6 +422,10 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clampCursor()
 		return m, nil
 
+	case " ":
+		m.markFocusedSeen()
+		return m, nil
+
 	case "x":
 		if s, ok := m.focusedSession(); m.cardsFocused && ok {
 			m.mode = modeConfirmClose
@@ -602,6 +606,24 @@ func (m Model) attach(id string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
 	})
 }
 
+func (m *Model) markFocusedSeen() {
+	s, ok := m.focusedSession()
+	if !m.cardsFocused || !ok {
+		return
+	}
+	if s.RawState != state.StateReady || s.SeenAfterComplete {
+		return
+	}
+	if _, err := m.store.Update(s.ID, func(cur *state.Session) {
+		if cur.UpdatedAt.Equal(s.UpdatedAt) {
+			cur.MarkSeen()
+		}
+	}); err != nil && !os.IsNotExist(err) {
+		m.statusMsg = err.Error()
+	}
+	m.reloadSessions()
+}
+
 func (m Model) openShell() (tea.Model, tea.Cmd) {
 	if len(m.cfg.Sectors) == 0 {
 		m.statusMsg = "no sectors — press N to add one"
@@ -755,6 +777,9 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 		metaColor = colReadyQuietMeta
 		cueColor = colReadyBar
 		subText = "✓ " + s.Agent
+		if s.LastReply != "" {
+			subText += " · " + s.LastReply
+		}
 		if focused {
 			bg = colFocusReadyBg
 			barColor = colReadyBar
@@ -768,6 +793,9 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 		cueColor = colReadyBar
 		bg = colReadyBg
 		subText = fmt.Sprintf("✓ %s · ready", s.Agent)
+		if s.LastReply != "" {
+			subText += " · " + s.LastReply
+		}
 		if focused {
 			bg = colFocusReadyBg
 			metaColor = colReadyBar
@@ -821,6 +849,9 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 			metaColor = colErrBar
 		}
 	default: // idle
+		if s.LastReply != "" {
+			subText += " · " + s.LastReply
+		}
 		if focused {
 			bg = colFocusRunBg
 			barColor = colFocusRunBar
@@ -965,7 +996,11 @@ func (m Model) renderBottomBar(innerW int) string {
 	}
 	hints := renderHint("hjkl", "workspace") + renderHint("Enter", "cards") + renderHint("Tab", "next")
 	if m.cardsFocused {
-		hints = renderHint("j/k", "agent") + renderHint(`Ctrl+\`, "map") + renderHint("Tab", "next") + renderHint("Enter", "attach") + renderHint("x", "close")
+		hints = renderHint("j/k", "agent") + renderHint(`Ctrl+\`, "map") + renderHint("Tab", "next") + renderHint("Enter", "attach")
+		if s, ok := m.focusedSession(); ok && s.RawState == state.StateReady && !s.SeenAfterComplete {
+			hints += renderHint("Space", "seen")
+		}
+		hints += renderHint("x", "close")
 	}
 	hints += renderHint("n", "new") + renderHint("t", "shell") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
 	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)
@@ -975,7 +1010,7 @@ func renderHint(key, label string) string {
 	return lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render(key) +
 		lipgloss.NewStyle().Background(colCanvas).Render(" ") +
 		lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas).Render(label) +
-		lipgloss.NewStyle().Background(colCanvas).Render("   ")
+		lipgloss.NewStyle().Background(colCanvas).Render("  ")
 }
 
 func truncateWidth(s string, maxW int) string {

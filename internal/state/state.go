@@ -39,16 +39,18 @@ type Session struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 	SeenAfterComplete bool       `json:"seen_after_complete,omitempty"`
+	LastReply         string     `json:"last_reply,omitempty"`
 }
 
 // State transition methods are the single owner of Session status fields so callers
-// cannot leave stale Reason, CompletedAt, or SeenAfterComplete values behind.
+// cannot leave stale Reason, CompletedAt, SeenAfterComplete, or LastReply values behind.
 
 func (s *Session) SetIdle() {
 	s.RawState = StateIdle
 	s.Reason = ""
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
+	s.LastReply = ""
 }
 
 func (s *Session) SetWorking() {
@@ -56,6 +58,7 @@ func (s *Session) SetWorking() {
 	s.Reason = ""
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
+	s.LastReply = ""
 }
 
 func (s *Session) SetReady(at time.Time) {
@@ -64,6 +67,13 @@ func (s *Session) SetReady(at time.Time) {
 	t := at
 	s.CompletedAt = &t
 	s.SeenAfterComplete = false
+	s.LastReply = ""
+}
+
+func (s *Session) SetLastReply(reply string) {
+	if s.RawState == StateReady {
+		s.LastReply = strings.TrimSpace(reply)
+	}
 }
 
 func (s *Session) SetAsk(reason string) {
@@ -74,6 +84,7 @@ func (s *Session) SetAsk(reason string) {
 	}
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
+	s.LastReply = ""
 }
 
 func (s *Session) SetPerm(reason string) {
@@ -84,6 +95,7 @@ func (s *Session) SetPerm(reason string) {
 	}
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
+	s.LastReply = ""
 }
 
 func (s *Session) SetErr(reason string) {
@@ -94,6 +106,7 @@ func (s *Session) SetErr(reason string) {
 	}
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
+	s.LastReply = ""
 }
 
 func (s *Session) MarkSeen() {
