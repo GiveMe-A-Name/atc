@@ -41,14 +41,8 @@ const (
 	colReadyMeta      = lipgloss.Color("#73BD90")
 	colReadyBg        = lipgloss.Color("#16251D")
 	colAskBar         = lipgloss.Color("#E5A43B")
-	colAskMeta        = lipgloss.Color("#C9953E")
-	colAskBg          = lipgloss.Color("#1C1610")
 	colPermBar        = lipgloss.Color("#B78BFA")
-	colPermMet        = lipgloss.Color("#9D7AD6")
-	colPermBg         = lipgloss.Color("#1B1622")
 	colErrBar         = lipgloss.Color("#E05A5A")
-	colErrMeta        = lipgloss.Color("#C46262")
-	colErrBg          = lipgloss.Color("#221414")
 
 	colFocusRunBar = lipgloss.Color("#F0E6DC")
 	colFocusMeta   = lipgloss.Color("#B5ACA4")
@@ -930,19 +924,15 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 
 	switch eff {
 	case state.StateWorking:
+		barColor = colWorkBar
 		subText = spinnerFrames[m.spinIdx] + " " + s.Agent
 		if focused {
 			bg = colFocusWorkBg
-			barColor = colWorkBar
 			metaColor = colWorkBar
 			cueColor = colWorkBar
 		}
 	case state.StateReadyQuiet:
-		bg = colCanvas
-		barChar = "│"
 		barColor = colReadyQuietBar
-		titleColor = colTitleNorm
-		metaColor = colReadyQuietMeta
 		cueColor = colReadyBar
 		subText = "✓ " + s.Agent
 		if s.LastReply != "" {
@@ -969,12 +959,8 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 			metaColor = colReadyBar
 		}
 	case state.StateAsk:
-		barChar = "▌"
 		barColor = colAskBar
-		titleColor = colTitleHi
-		metaColor = colAskMeta
 		cueColor = colAskBar
-		bg = colAskBg
 		reason := s.Reason
 		if reason == "" {
 			reason = "confirm"
@@ -985,12 +971,8 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 			metaColor = colAskBar
 		}
 	case state.StatePerm:
-		barChar = "▌"
 		barColor = colPermBar
-		titleColor = colTitleHi
-		metaColor = colPermMet
 		cueColor = colPermBar
-		bg = colPermBg
 		reason := s.Reason
 		if reason == "" {
 			reason = "permission"
@@ -1001,12 +983,8 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 			metaColor = colPermBar
 		}
 	case state.StateErr:
-		barChar = "▌"
 		barColor = colErrBar
-		titleColor = colTitleHi
-		metaColor = colErrMeta
 		cueColor = colErrBar
-		bg = colErrBg
 		reason := s.Reason
 		if reason == "" {
 			reason = "error"
