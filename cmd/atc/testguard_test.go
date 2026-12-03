@@ -37,6 +37,7 @@ var (
 		"Reason":            true,
 		"CompletedAt":       true,
 		"SeenAfterComplete": true,
+		"LastReply":         true,
 	}
 
 	allowDirectiveRe = regexp.MustCompile(`//\s*testguard:allow\s+.+\s+expires:(\d{4}-\d{2}-\d{2})\s+approved:\S+`)
@@ -149,7 +150,7 @@ func checkProductionSource(fset *token.FileSet, path, rel string) []string {
 
 	// Rule 4: Only internal/state may directly mutate session status fields.
 	// Callers outside internal/state must use state.Session transition methods
-	// (SetIdle, SetWorking, SetReady, SetAsk, SetPerm, SetErr, MarkSeen, ResumeIfCompleted).
+	// (SetIdle, SetWorking, SetReady, SetLastReply, SetAsk, SetPerm, SetErr, MarkSeen, ResumeIfCompleted).
 	if !strings.HasPrefix(rel, "internal/state/") {
 		ast.Inspect(file, func(n ast.Node) bool {
 			assign, ok := n.(*ast.AssignStmt)
@@ -165,7 +166,7 @@ func checkProductionSource(fset *token.FileSet, path, rel string) []string {
 				violations = append(violations,
 					rel+":"+itoa(pos.Line)+": direct write to ."+sel.Sel.Name+
 						" outside internal/state — use state.Session transition methods "+
-						"(SetIdle, SetWorking, SetReady, SetAsk, SetPerm, SetErr, MarkSeen, ResumeIfCompleted) instead (see AGENTS.md)")
+						"(SetIdle, SetWorking, SetReady, SetLastReply, SetAsk, SetPerm, SetErr, MarkSeen, ResumeIfCompleted) instead (see AGENTS.md)")
 			}
 			return true
 		})
