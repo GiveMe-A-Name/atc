@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
+
+	"github.com/qixuan/atc/internal/state"
 )
 
 // Exercise the normal CLI and the terminal handoff, including input after
@@ -356,8 +359,9 @@ done
 // Exercise opening a temporary shell from inside a live agent session using
 // both legacy Ctrl+/ (0x1f) and Kitty CSI u (\x1b[47;5u), returning directly
 // to the same agent session on exit, and falling back cleanly to the board if
-// the agent exits while the temporary shell is open.
-func TestAgentSessionCtrlSlashShellRoundTrip(t *testing.T) {
+// the agent exits while the temporary shell is open. Also verify F2 inspection
+// and draft recovery in the presence of a completed sibling.
+func TestAgentSessionShortcutRoundTrips(t *testing.T) {
 	if _, err := exec.LookPath("zmx"); err != nil {
 		t.Skip("requires zmx")
 	}
@@ -545,6 +549,57 @@ done
 	expect("AGENT-UP:" + agentPID)
 	key("after-mok\r")
 	expect("AGENT-ECHO:after-mok:" + agentPID)
+
+	// Inspect a completed sibling while editing a draft in the second session.
+	records := filepath.Join(stateRoot, "atc", "zmx-sessions")
+	store, err := state.NewStore(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := store.LoadAll()
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("first session: %v, %v", sessions, err)
+	}
+	first := sessions[0].ID
+	key("\x1c")
+	expect("quit")
+	key("n")
+	expect("New agent")
+	key("1")
+	expect("AGENT-UP:")
+	// Hooks can arrive after attachment; opening the map must see them.
+	for _, event := range []struct{ name, payload string }{
+		{"UserPromptSubmit", `{"prompt":"Fix token refresh race"}`},
+		{"Stop", `{"last_assistant_message":"Concurrent requests share one refresh."}`},
+	} {
+		hook := exec.CommandContext(ctx, bin, "hook", "--session", first, "claude", event.name)
+		hook.Stdin = strings.NewReader(event.payload)
+		if out, err := hook.CombinedOutput(); err != nil {
+			t.Fatalf("hook: %v: %s", err, out)
+		}
+	}
+	key("unfinished")
+	expect("unfinished")
+	key("\x1bOQ")
+	opened := ansi.Strip(expect("Esc close"))
+	if !strings.Contains(opened, "▸[–]") {
+		t.Fatalf("expected focus on current session: %q", opened)
+	}
+	key("\x1b[D")
+	inspected := ansi.Strip(expect("Concurrent requests share one refresh."))
+	for _, want := range []string{"▸ ✓", "[–]", "✻", "Fix token refresh race", "claude · ready"} {
+		if !strings.Contains(inspected, want) {
+			t.Fatalf("missing %q on inspection: %q", want, inspected)
+		}
+	}
+	key("\x1b")
+	expect("unfinished")
+	key("-draft\r")
+	expect("AGENT-ECHO:unfinished-draft:")
+	sibling, err := store.Load(first)
+	if err != nil || sibling.SeenAfterComplete {
+		t.Fatalf("inspection changed unread state: %+v, %v", sibling, err)
+	}
 
 	// 4. If the agent session ends while the temporary shell is open, exiting
 	// the shell returns cleanly to the board without an error banner.

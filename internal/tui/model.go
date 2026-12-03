@@ -194,11 +194,11 @@ func waitWatchCmd(ch <-chan struct{}) tea.Cmd {
 	}
 }
 
-func (m *Model) reloadSessions() {
+func (m *Model) reloadSessions() error {
 	all, err := m.store.LoadAll()
 	if err != nil {
 		m.statusMsg = err.Error()
-		return
+		return err
 	}
 	selected, hadSelection := m.focusedSession()
 	m.sessions = all
@@ -216,6 +216,7 @@ func (m *Model) reloadSessions() {
 		}
 	}
 	m.clampCursor()
+	return nil
 }
 
 func (m *Model) clampCursor() {
@@ -645,6 +646,7 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 type sessionExec struct {
+	board      Model
 	sessionID  string
 	sectorName string
 	shellDir   string
@@ -662,24 +664,26 @@ func (e *sessionExec) SetStderr(w io.Writer) { e.stderr = w }
 func (e *sessionExec) Run() error {
 	cmd := e.initialCmd
 	for {
-		outcome, err := zmx.RunAttached(cmd, e.stdin, e.stdout)
+		outcome, err := zmx.RunAttached(cmd, e.stdin, e.stdout, e.showMinimap)
 		if err != nil {
 			return err
 		}
-		if outcome != zmx.AttachOpenShell {
+		if outcome == zmx.AttachDetached {
 			return nil
 		}
-		shellCmd, err := buildShellCmd(e.sectorName, e.shellDir)
-		if err != nil {
-			return err
-		}
-		shellCmd.Stdin = e.stdin
-		shellCmd.Stdout = e.stdout
-		shellCmd.Stderr = e.stderr
-		if err := shellCmd.Run(); err != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
+		if outcome == zmx.AttachOpenShell {
+			shellCmd, err := buildShellCmd(e.sectorName, e.shellDir)
+			if err != nil {
 				return err
+			}
+			shellCmd.Stdin = e.stdin
+			shellCmd.Stdout = e.stdout
+			shellCmd.Stderr = e.stderr
+			if err := shellCmd.Run(); err != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) {
+					return err
+				}
 			}
 		}
 		next, err := zmx.Attach(e.sessionID)
@@ -695,6 +699,7 @@ func (e *sessionExec) Run() error {
 
 func (m Model) attach(id, sectorName, shellDir string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
 	return m, tea.Exec(&sessionExec{
+		board:      m,
 		sessionID:  id,
 		sectorName: sectorName,
 		shellDir:   shellDir,

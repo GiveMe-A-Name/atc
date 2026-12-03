@@ -26,6 +26,8 @@ const (
 	AttachDetached AttachOutcome = iota
 	// AttachOpenShell indicates the user pressed Ctrl+/ to open a temporary shell.
 	AttachOpenShell
+	// AttachResume requests a repaint of the same persistent session after a minimap visit.
+	AttachResume
 )
 
 const (
@@ -43,8 +45,9 @@ const (
 // Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys) while forwarding
 // all other terminal I/O and window resizes transparently. When Ctrl+/ is
 // pressed, RunAttached sends Ctrl+\ to detach zmx cleanly and returns
-// AttachOpenShell.
-func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer) (AttachOutcome, error) {
+// AttachOpenShell. With showMap supplied, F2 freezes the screen and runs the
+// minimap after detaching. AttachResume tells the caller to reattach by ID.
+func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func() error) (AttachOutcome, error) {
 	if stdin == nil {
 		stdin = os.Stdin
 	}
@@ -119,16 +122,18 @@ func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer) (AttachOutcom
 		close(winchDone)
 	}
 
-	// Pump output from the child PTY to stdout.
+	// Hold only the final detach bytes for a map visit. zmx normally resets the
+	// terminal on detach; replay those bytes after the user closes the map.
+	output := &attachOutput{dst: stdout}
 	outDone := make(chan struct{})
 	go func() {
 		defer close(outDone)
-		_, _ = io.Copy(stdout, ptmx)
+		_, _ = io.Copy(output, ptmx)
 	}()
 
-	// Pump input from stdin through the Ctrl+/ scanner to the child PTY.
+	// Pump input from stdin through the shortcut scanner to the child PTY.
 	cr, crErr := cancelreader.NewReader(stdin)
-	var openShell atomic.Bool
+	var outcome AttachOutcome
 	detachTriggered := make(chan struct{})
 	var detachOnce sync.Once
 	signalDetach := func() {
@@ -179,7 +184,7 @@ func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer) (AttachOutcom
 
 	go func() {
 		defer close(scannerDone)
-		var scanner ctrlSlashScanner
+		scanner := shortcutScanner{mapEnabled: showMap != nil}
 		var flushTimer *time.Timer
 		var flushCh <-chan time.Time
 		stopTimer := func() {
@@ -217,8 +222,11 @@ func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer) (AttachOutcom
 				if len(forward) > 0 {
 					_, _ = ptmx.Write(forward)
 				}
-				if triggered {
-					openShell.Store(true)
+				if triggered != AttachDetached {
+					outcome = triggered
+					if outcome == AttachResume {
+						output.hold()
+					}
 					_, _ = ptmx.Write([]byte{ctrlDetachByte})
 					signalDetach()
 					cancelInput()
@@ -283,13 +291,43 @@ func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer) (AttachOutcom
 	}
 	closePTMX()
 
-	if waitErr != nil {
-		return AttachDetached, waitErr
+	if outcome == AttachResume {
+		defer output.release()
+		if waitErr == nil {
+			waitErr = showMap()
+		}
 	}
-	if openShell.Load() {
-		return AttachOpenShell, nil
+	return outcome, waitErr
+}
+
+// Only the detach handshake produces buffered data. The zmx client has
+// already exited by the time the user begins browsing.
+type attachOutput struct {
+	mu   sync.Mutex
+	dst  io.Writer
+	tail *bytes.Buffer
+}
+
+func (o *attachOutput) Write(b []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.tail != nil {
+		return o.tail.Write(b)
 	}
-	return AttachDetached, nil
+	return o.dst.Write(b)
+}
+
+func (o *attachOutput) hold() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.tail = new(bytes.Buffer)
+}
+
+func (o *attachOutput) release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = o.tail.WriteTo(o.dst)
+	o.tail = nil
 }
 
 type csiAction int
@@ -300,15 +338,16 @@ const (
 	csiSuppress
 )
 
-type ctrlSlashScanner struct {
-	pending []byte
+type shortcutScanner struct {
+	mapEnabled bool
+	pending    []byte
 }
 
-func (s *ctrlSlashScanner) hasPending() bool {
+func (s *shortcutScanner) hasPending() bool {
 	return len(s.pending) > 0
 }
 
-func (s *ctrlSlashScanner) flush() []byte {
+func (s *shortcutScanner) flush() []byte {
 	if len(s.pending) == 0 {
 		return nil
 	}
@@ -317,7 +356,7 @@ func (s *ctrlSlashScanner) flush() []byte {
 	return out
 }
 
-func (s *ctrlSlashScanner) feed(data []byte) (forward []byte, triggered bool) {
+func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOutcome) {
 	var buf []byte
 	if len(s.pending) > 0 {
 		buf = append(s.pending, data...)
@@ -331,7 +370,7 @@ func (s *ctrlSlashScanner) feed(data []byte) (forward []byte, triggered bool) {
 		idx := bytes.IndexAny(buf[i:], "\x1f\x1b")
 		if idx < 0 {
 			forward = append(forward, buf[i:]...)
-			return forward, false
+			return forward, AttachDetached
 		}
 		j := i + idx
 		if j > i {
@@ -339,14 +378,26 @@ func (s *ctrlSlashScanner) feed(data []byte) (forward []byte, triggered bool) {
 		}
 
 		if buf[j] == ctrlSlashByte {
-			return forward, true
+			return forward, AttachOpenShell
 		}
 
 		// buf[j] == escByte
 		rem := buf[j:]
 		if len(rem) == 1 {
 			s.pending = append([]byte(nil), rem...)
-			return forward, false
+			return forward, AttachDetached
+		}
+		if s.mapEnabled {
+			// SS3 (xterm/Kitty), CSI (rxvt) and Linux console F2.
+			for _, seq := range []string{"\x1bOQ", "\x1b[[B", "\x1b[12~"} {
+				if bytes.HasPrefix(rem, []byte(seq)) {
+					return forward, AttachResume
+				}
+				if bytes.HasPrefix([]byte(seq), rem) {
+					s.pending = bytes.Clone(rem)
+					return forward, AttachDetached
+				}
+			}
 		}
 		if rem[1] != '[' {
 			if rem[1] == ctrlSlashByte {
@@ -367,18 +418,29 @@ func (s *ctrlSlashScanner) feed(data []byte) (forward []byte, triggered bool) {
 		if k == len(rem) {
 			if len(rem) < maxCSILen {
 				s.pending = append([]byte(nil), rem...)
-				return forward, false
+				return forward, AttachDetached
 			}
 			forward = append(forward, escByte, '[')
 			i = j + 2
 			continue
 		}
 
+		if s.mapEnabled && rem[k] == 'Q' {
+			params := string(rem[2:k])
+			switch params {
+			case "", "1", "1;1", "1;1:1":
+				return forward, AttachResume
+			case "1;1:2", "1;1:3":
+				i = j + k + 1
+				continue
+			}
+		}
+
 		if rem[k] == 'u' || rem[k] == '~' {
 			seq := rem[:k+1]
 			switch classifyCtrlSlashCSI(seq) {
 			case csiTrigger:
-				return forward, true
+				return forward, AttachOpenShell
 			case csiSuppress:
 				i = j + k + 1
 				continue
@@ -395,7 +457,7 @@ func (s *ctrlSlashScanner) feed(data []byte) (forward []byte, triggered bool) {
 		i = j + 2
 	}
 
-	return forward, false
+	return forward, AttachDetached
 }
 
 func isCSIParamByte(b byte) bool {
