@@ -15,8 +15,8 @@ An attention-first, borderless TUI for supervising parallel CLI coding agents (`
 - **Keyboard navigation**. `Tab` and `Shift+Tab` cycle forward and backward within the focused area, wrapping at either end.
   - On the workspace map, use `h/j/k/l` or the arrow keys. Press `Enter` to select the first card in the current workspace. `j` / Down also enters the cards when there is no workspace directly below. Empty workspaces stay focused on the map.
   - In the cards, use `j/k` or Up/Down to select an agent and `Enter` to attach. Press `Space` on a completed card (`ready`) to mark it seen (`idle`) without attaching. Press `Ctrl+\` on any card, or move up from the first card, to return to its workspace.
-  - Inside an agent terminal, `Ctrl+\` detaches back to that agent's card. Use `N` / `X` on the board to add or remove workspaces.
-  - From the map or cards, press `t` to open a temporary full-screen `$SHELL` in the selected workspace. Type `exit` or press `Ctrl-D` to return.
+  - Inside an agent terminal, `Ctrl+\` detaches back to that agent's card, and `Ctrl+/` opens a temporary full-screen `$SHELL` in the session's workspace (type `exit` or press `Ctrl-D` to return straight to the agent). Use `N` / `X` on the board to add or remove workspaces.
+  - From the map or cards, press `Ctrl+/` to open a temporary full-screen `$SHELL` in the selected workspace. Type `exit` or press `Ctrl-D` to return.
 - **Safe Agent Close**: `x` opens a confirmation dialog before stopping the agent process and removing its session. Cancel is selected by default; use `Tab` / `h` / `l` to select and `Enter` to accept, `y` to confirm directly, or `n` / `Esc` to cancel.
 - **Zero-Form Spawn & Hook Auto-Naming**: Press `n` + single key (`c`/`x`/`a`) to jump directly into the agent; hooks update status, derive a short task title from the latest substantive prompt, and show a one-line preview of the agent's latest reply on the card's second line once finished (retained dimmed when marked `idle`, cleared on the next turn). Agent activity, permission requests and errors come from hook events. ATC polls zmx to check whether sessions still exist.
 

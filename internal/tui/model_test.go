@@ -35,6 +35,8 @@ func boardKey(m tui.Model, key string) (tui.Model, tea.Cmd) {
 		msg = tea.KeyMsg{Type: tea.KeyDown}
 	case `ctrl+\`:
 		msg = tea.KeyMsg{Type: tea.KeyCtrlBackslash}
+	case "ctrl+/", "ctrl+_":
+		msg = tea.KeyMsg{Type: tea.KeyCtrlUnderscore}
 	case "left":
 		msg = tea.KeyMsg{Type: tea.KeyLeft}
 	case "right":

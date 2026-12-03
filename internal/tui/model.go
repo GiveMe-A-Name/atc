@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -344,6 +346,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		default:
 			return m.handleNormalKey(msg)
 		}
+
+	default:
+		if m.mode == modeNormal && isCtrlSlashUnknownCSI(msg) {
+			m.statusMsg = ""
+			return m.openShell()
+		}
 	}
 	return m, nil
 }
@@ -391,7 +399,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeSpawn
 		return m, nil
 
-	case "t":
+	case "ctrl+_", "ctrl+/":
 		return m.openShell()
 
 	case "N":
@@ -448,7 +456,12 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = err.Error()
 			return m, nil
 		}
-		return m.attach(s.ID, cmd)
+		sec := m.cfg.Sectors[m.workspaceIdx]
+		shellDir := s.Cwd
+		if shellDir == "" {
+			shellDir = sec.Path
+		}
+		return m.attach(s.ID, sec.Name, shellDir, cmd)
 	}
 	return m, nil
 }
@@ -597,11 +610,65 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.reloadSessions()
 	m.focusByID(id)
-	return m.attach(id, cmd)
+	return m.attach(id, sec.Name, sec.Path, cmd)
 }
 
-func (m Model) attach(id string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
-	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+type sessionExec struct {
+	sessionID  string
+	sectorName string
+	shellDir   string
+	initialCmd *exec.Cmd
+
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
+}
+
+func (e *sessionExec) SetStdin(r io.Reader)  { e.stdin = r }
+func (e *sessionExec) SetStdout(w io.Writer) { e.stdout = w }
+func (e *sessionExec) SetStderr(w io.Writer) { e.stderr = w }
+
+func (e *sessionExec) Run() error {
+	cmd := e.initialCmd
+	for {
+		outcome, err := zmx.RunAttached(cmd, e.stdin, e.stdout)
+		if err != nil {
+			return err
+		}
+		if outcome != zmx.AttachOpenShell {
+			return nil
+		}
+		shellCmd, err := buildShellCmd(e.sectorName, e.shellDir)
+		if err != nil {
+			return err
+		}
+		shellCmd.Stdin = e.stdin
+		shellCmd.Stdout = e.stdout
+		shellCmd.Stderr = e.stderr
+		if err := shellCmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				return err
+			}
+		}
+		next, err := zmx.Attach(e.sessionID)
+		if err != nil {
+			if errors.Is(err, zmx.ErrSessionNotFound) {
+				return nil
+			}
+			return err
+		}
+		cmd = next
+	}
+}
+
+func (m Model) attach(id, sectorName, shellDir string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
+	return m, tea.Exec(&sessionExec{
+		sessionID:  id,
+		sectorName: sectorName,
+		shellDir:   shellDir,
+		initialCmd: cmd,
+	}, func(err error) tea.Msg {
 		return AttachDoneMsg{SessionID: id, Err: err}
 	})
 }
@@ -624,20 +691,13 @@ func (m *Model) markFocusedSeen() {
 	m.reloadSessions()
 }
 
-func (m Model) openShell() (tea.Model, tea.Cmd) {
-	if len(m.cfg.Sectors) == 0 {
-		m.statusMsg = "no sectors — press N to add one"
-		return m, nil
-	}
-	sec := m.cfg.Sectors[m.workspaceIdx]
-	info, err := os.Stat(sec.Path)
+func buildShellCmd(sectorName, dir string) (*exec.Cmd, error) {
+	info, err := os.Stat(dir)
 	if err != nil {
-		m.statusMsg = fmt.Sprintf("workspace not found: %s", sec.Path)
-		return m, nil
+		return nil, fmt.Errorf("workspace not found: %s", dir)
 	}
 	if !info.IsDir() {
-		m.statusMsg = fmt.Sprintf("not a directory: %s", sec.Path)
-		return m, nil
+		return nil, fmt.Errorf("not a directory: %s", dir)
 	}
 	shell := strings.TrimSpace(os.Getenv("SHELL"))
 	if shell == "" {
@@ -645,21 +705,88 @@ func (m Model) openShell() (tea.Model, tea.Cmd) {
 	}
 	shellPath, err := exec.LookPath(shell)
 	if err != nil {
-		m.statusMsg = fmt.Sprintf("shell not found: %s", shell)
-		return m, nil
+		return nil, fmt.Errorf("shell not found: %s", shell)
 	}
 	const wrapper = `printf '\033[2m[atc: %s] exit or Ctrl-D to return\033[0m\n' "$2"
 exec "$1"`
-	cmd := exec.Command("/bin/sh", "-c", wrapper, "atc", shellPath, sec.Name)
-	cmd.Dir = sec.Path
+	cmd := exec.Command("/bin/sh", "-c", wrapper, "atc", shellPath, sectorName)
+	cmd.Dir = dir
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "ATC_SECTOR" || key == "ATC_SESSION_ID" || key == "ATC_AGENT"
 	})
-	cmd.Env = append(env, "ATC_SECTOR="+sec.Name)
+	cmd.Env = append(env, "ATC_SECTOR="+sectorName)
+	return cmd, nil
+}
+
+func (m Model) openShell() (tea.Model, tea.Cmd) {
+	if len(m.cfg.Sectors) == 0 {
+		m.statusMsg = "no sectors — press N to add one"
+		return m, nil
+	}
+	sec := m.cfg.Sectors[m.workspaceIdx]
+	cmd, err := buildShellCmd(sec.Name, sec.Path)
+	if err != nil {
+		m.statusMsg = err.Error()
+		return m, nil
+	}
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return ShellDoneMsg{Err: err}
 	})
+}
+
+// isCtrlSlashUnknownCSI matches Bubble Tea's unknownCSISequenceMsg formatted as
+// "?CSI[b0 b1 ...]?" when a terminal sends Kitty CSI u or xterm modifyOtherKeys
+// sequences for Ctrl+/ on the board.
+func isCtrlSlashUnknownCSI(msg tea.Msg) bool {
+	s, ok := msg.(fmt.Stringer)
+	if !ok {
+		return false
+	}
+	raw := s.String()
+	if !strings.HasPrefix(raw, "?CSI[") || !strings.HasSuffix(raw, "]?") {
+		return false
+	}
+	fields := strings.Fields(raw[len("?CSI[") : len(raw)-len("]?")])
+	if len(fields) < 2 || len(fields) > 32 {
+		return false
+	}
+	buf := make([]byte, len(fields))
+	for i, f := range fields {
+		v, err := strconv.Atoi(f)
+		if err != nil || v < 0 || v > 255 {
+			return false
+		}
+		buf[i] = byte(v)
+	}
+	final := buf[len(buf)-1]
+	body := string(buf[:len(buf)-1])
+	switch final {
+	case 'u':
+		parts := strings.Split(body, ";")
+		if len(parts) < 2 {
+			return false
+		}
+		keyCode, _, _ := strings.Cut(parts[0], ":")
+		if keyCode != "47" {
+			return false
+		}
+		modStr, eventStr, _ := strings.Cut(parts[1], ":")
+		if eventStr != "" && eventStr != "1" {
+			return false
+		}
+		modNum, err := strconv.Atoi(modStr)
+		return err == nil && modNum >= 1 && ((modNum-1)&^(64|128)) == 4
+	case '~':
+		parts := strings.Split(body, ";")
+		if len(parts) != 3 || parts[0] != "27" || parts[2] != "47" {
+			return false
+		}
+		modNum, err := strconv.Atoi(parts[1])
+		return err == nil && modNum >= 1 && ((modNum-1)&^(64|128)) == 4
+	default:
+		return false
+	}
 }
 
 func (m *Model) reconcileSessions() {
@@ -1002,7 +1129,7 @@ func (m Model) renderBottomBar(innerW int) string {
 		}
 		hints += renderHint("x", "close")
 	}
-	hints += renderHint("n", "new") + renderHint("t", "shell") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
+	hints += renderHint("n", "new") + renderHint("Ctrl+/", "shell") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
 	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)
 }
 

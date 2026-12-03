@@ -4,6 +4,7 @@ package zmx
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,9 @@ import (
 
 	"github.com/qixuan/atc/internal/config"
 )
+
+// ErrSessionNotFound indicates the target zmx session socket no longer exists.
+var ErrSessionNotFound = errors.New("session not found")
 
 func CheckInstalled() error {
 	if _, err := exec.LookPath("zmx"); err != nil {
@@ -109,6 +113,9 @@ func Attach(id string) (*exec.Cmd, error) {
 	}
 	// get queries just this daemon, even when another session is unresponsive.
 	if _, err = run(dir, 2*time.Second, "get", "atc-"+id); err != nil {
+		if _, statErr := os.Stat(filepath.Join(dir, "atc-"+id)); os.IsNotExist(statErr) {
+			return nil, fmt.Errorf("%w: %v", ErrSessionNotFound, err)
+		}
 		return nil, err
 	}
 
