@@ -32,23 +32,23 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	// 1. UserPromptSubmit populates auto-title from first prompt and transitions to working.
+	// 1. UserPromptSubmit populates auto-title from the prompt and transitions to working.
 	_, err = hooks.Handle(store, "claude", "UserPromptSubmit", "sess1", strings.NewReader(`{"prompt":"Fix OAuth token refresh flow"}`))
 	if err != nil {
 		t.Fatalf("Handle UserPromptSubmit: %v", err)
 	}
 	got, _ := store.Load("sess1")
-	if got.Title != "fix-oauth-token" || got.RawState != state.StateWorking {
+	if got.Title != "Fix OAuth token refresh flow" || got.RawState != state.StateWorking {
 		t.Fatalf("after UserPromptSubmit: title=%q state=%q", got.Title, got.RawState)
 	}
 
-	// 2. PermissionRequest switches to perm.
-	_, err = hooks.Handle(store, "claude", "PermissionRequest", "sess1", strings.NewReader(`{}`))
+	// 2. PermissionRequest switches to perm without letting notification/error messages overwrite title.
+	_, err = hooks.Handle(store, "claude", "PermissionRequest", "sess1", strings.NewReader(`{"message":"Allow running bash command?"}`))
 	if err != nil {
 		t.Fatalf("Handle PermissionRequest: %v", err)
 	}
 	got, _ = store.Load("sess1")
-	if got.RawState != state.StatePerm || got.Reason != "permission" {
+	if got.RawState != state.StatePerm || got.Reason != "permission" || got.Title != "Fix OAuth token refresh flow" {
 		t.Fatalf("after PermissionRequest: %+v", got)
 	}
 
@@ -58,7 +58,7 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Handle Stop: %v", err)
 	}
 	got, _ = store.Load("sess1")
-	if got.RawState != state.StateReady || got.CompletedAt == nil || got.Title != "fix-oauth-token" {
+	if got.RawState != state.StateReady || got.CompletedAt == nil || got.Title != "Fix OAuth token refresh flow" {
 		t.Fatalf("after Stop: %+v", got)
 	}
 
@@ -99,5 +99,111 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 	got, _ = store.Load("sess1")
 	if got.RawState != state.StateWorking || got.Title != "manual-title" {
 		t.Fatalf("expected working with locked title preserved, got state=%q title=%q", got.RawState, got.Title)
+	}
+}
+
+func TestLatestSubstantivePromptTitle(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("ATC_SESSION_ID", "")
+
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Now()
+	if err := store.Save(state.Session{
+		ID:        "sess-title",
+		Sector:    "alpha",
+		Agent:     "claude",
+		RawState:  state.StateIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	steps := []struct {
+		name      string
+		agent     string
+		event     string
+		payload   string
+		wantTitle string
+	}{
+		{
+			name:      "initial non-substantive filler leaves title empty",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"你好"}`,
+			wantTitle: "",
+		},
+		{
+			name:      "substantive Chinese prompt under 40 runes is kept intact",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"修复登录超时问题"}`,
+			wantTitle: "修复登录超时问题",
+		},
+		{
+			name:      "short follow-up nudge preserves previous title",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"继续吧"}`,
+			wantTitle: "修复登录超时问题",
+		},
+		{
+			name:      "bare slash command preserves previous title",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"/compact"}`,
+			wantTitle: "修复登录超时问题",
+		},
+		{
+			name:      "option choice preserves previous title",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"选 2"}`,
+			wantTitle: "修复登录超时问题",
+		},
+		{
+			name:      "prompt over 40 runes truncates to 40 runes plus ellipsis",
+			agent:     "agy",
+			event:     "PreInvocation",
+			payload:   `{"lastUserInput":"我觉得目前的 session 标题方式不太直观，想改成显示最近一条有实质内容的 prompt"}`,
+			wantTitle: "我觉得目前的 session 标题方式不太直观，想改成显示最近一条有实质内容的...",
+		},
+		{
+			name:      "slash command with substantive body strips command prefix",
+			agent:     "codex",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"/plan 重构 session 标题展示"}`,
+			wantTitle: "重构 session 标题展示",
+		},
+		{
+			name:      "exactly 40 runes has no ellipsis",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"}`,
+			wantTitle: "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
+		},
+		{
+			name:      "multiline prompt skips code fence",
+			agent:     "claude",
+			event:     "UserPromptSubmit",
+			payload:   `{"prompt":"排查 zmx 僵尸 socket\n` + "```" + `sh\nzmx list\n` + "```" + `"}`,
+			wantTitle: "排查 zmx 僵尸 socket",
+		},
+	}
+
+	for _, tc := range steps {
+		if _, err := hooks.Handle(store, tc.agent, tc.event, "sess-title", strings.NewReader(tc.payload)); err != nil {
+			t.Fatalf("%s: Handle: %v", tc.name, err)
+		}
+		got, err := store.Load("sess-title")
+		if err != nil {
+			t.Fatalf("%s: Load: %v", tc.name, err)
+		}
+		if got.Title != tc.wantTitle {
+			t.Fatalf("%s: title=%q, want %q", tc.name, got.Title, tc.wantTitle)
+		}
 	}
 }

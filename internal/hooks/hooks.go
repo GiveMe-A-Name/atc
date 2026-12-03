@@ -53,13 +53,11 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 	}
 
 	_, err := store.Update(sessionID, func(s *state.Session) {
-		// Extract auto-title whenever title is not manually locked and still empty (or legacy "new").
-		if !s.TitleLocked && (s.Title == "" || s.Title == "new") {
-			if title := extractTitle(payload); title != "" {
-				s.Title = title
-			} else if prompt := extractPrompt(payload); prompt != "" {
-				if slug := slugFromPrompt(prompt); slug != "" {
-					s.Title = slug
+		// Update auto-title from the latest substantive user prompt unless manually locked.
+		if !s.TitleLocked {
+			if prompt := extractPrompt(event, payload); prompt != "" {
+				if title := titleFromPrompt(prompt); title != "" {
+					s.Title = title
 				}
 			}
 		}
@@ -241,12 +239,16 @@ func firstString(m map[string]any, keys ...string) string {
 	return ""
 }
 
-func extractTitle(m map[string]any) string {
-	return firstString(m, "title", "session_title", "sessionTitle", "conversationTitle")
-}
-
-func extractPrompt(m map[string]any) string {
-	return firstString(m, "prompt", "user_prompt", "userPrompt", "lastUserInput", "input", "message")
+func extractPrompt(event string, m map[string]any) string {
+	if p := firstString(m, "prompt", "user_prompt", "userPrompt", "lastUserInput"); p != "" {
+		return p
+	}
+	switch strings.ToLower(event) {
+	case "userpromptsubmit", "preinvocation":
+		return firstString(m, "input", "message")
+	default:
+		return ""
+	}
 }
 
 func extractError(m map[string]any) string {
