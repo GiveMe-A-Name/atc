@@ -328,7 +328,7 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		if err := store.Save(state.Session{ID: "s1", Agent: "claude", Title: "Ship PR #2", RawState: state.StateWorking}); err != nil {
 			t.Fatal(err)
 		}
-		payload := `{"last_assistant_message":"## Summary\n\n- Pushed ` + "`feat/workspace-shell`" + ` and opened [PR #2](https://github.com/org/repo/pull/2).\n- **All tests** passed.\n` + "```sh\\ngo test ./...\\n```" + `"}`
+		payload := `{"last_assistant_message":"## Summary\n\n- Pushed ` + "`shell`" + ` in [PR #2](https://github.com/org/repo/pull/2).\n- **Tests** pass.\n` + "```sh\\ngo test ./...\\n```" + `"}`
 		if _, err := hooks.Handle(store, "claude", "Stop", "s1", strings.NewReader(payload)); err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +336,7 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "Pushed feat/workspace-shell and opened PR #2. All tests passed."
+		want := "Pushed shell in PR #2. Tests pass."
 		if got.RawState != state.StateReady || got.Title != "Ship PR #2" || got.LastReply != want {
 			t.Fatalf("after Stop: state=%s title=%q reply=%q, want reply=%q", got.RawState, got.Title, got.LastReply, want)
 		}
@@ -366,7 +366,7 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"提交并提 PR"}`,
 			`{"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"run_command"}]}`,
 			`{"type":"GENERIC","source":"MODEL","content":"tool output"}`,
-			`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"## 总结\n\n已完成提交并创建 PR：https://github.com/org/repo/pull/2"}`,
+			`{"type":"PLANNER_RESPONSE","source":"MODEL","content":"## 总结\n\n已完成提交并创建 PR #2"}`,
 		}
 		if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -376,9 +376,37 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := store.Load("agy1")
-		want := "已完成提交并创建 PR：https://github.com/org/repo/pull/2"
+		want := "已完成提交并创建 PR #2"
 		if got.RawState != state.StateReady || got.LastReply != want {
 			t.Fatalf("after agy Stop: state=%s reply=%q, want %q", got.RawState, got.LastReply, want)
+		}
+	})
+
+	t.Run("reply summary caps at 40 runes matching title length", func(t *testing.T) {
+		store, err := state.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Save(state.Session{ID: "s1", Agent: "claude", RawState: state.StateWorking}); err != nil {
+			t.Fatal(err)
+		}
+		exact40 := "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"
+		if _, err := hooks.Handle(store, "claude", "Stop", "s1", strings.NewReader(fmt.Sprintf(`{"last_assistant_message":%q}`, exact40))); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := store.Load("s1")
+		if got.LastReply != exact40 {
+			t.Fatalf("expected 40-rune reply kept intact, got %q", got.LastReply)
+		}
+
+		over40 := exact40 + "超出部分"
+		if _, err := hooks.Handle(store, "claude", "Stop", "s1", strings.NewReader(fmt.Sprintf(`{"last_assistant_message":%q}`, over40))); err != nil {
+			t.Fatal(err)
+		}
+		got, _ = store.Load("s1")
+		want := exact40 + "..."
+		if got.LastReply != want {
+			t.Fatalf("expected >40-rune reply truncated to 40 runes + ellipsis, got %q, want %q", got.LastReply, want)
 		}
 	})
 
