@@ -191,7 +191,7 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	sessions := []state.Session{
 		{ID: "1", Sector: "alpha", Agent: "claude", Title: "task-one", RawState: state.StateWorking, CreatedAt: base},
 		{ID: "2", Sector: "alpha", Agent: "codex", Title: "", RawState: state.StateIdle, CreatedAt: base.Add(time.Second)},
-		{ID: "3", Sector: "alpha", Agent: "agy", Title: "", RawState: state.StateIdle, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "3", Sector: "alpha", Agent: "agy", Title: "", RawState: state.StateErr, Reason: "network", CreatedAt: base.Add(2 * time.Second)},
 	}
 	for _, s := range sessions {
 		if err := store.Save(s); err != nil {
@@ -232,8 +232,13 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m = um.(tui.Model)
 	view2 := m.View()
-	if !strings.Contains(view2, "█ ▸ ◈") || !strings.Contains(view2, "│   ✻ task-one") || !strings.Contains(view2, "│   ⠋ claude") {
-		t.Fatalf("expected focus on codex and a plain working card with its spinner:\n%s", view2)
+	for _, want := range []string{"█ ▸ ◈", "█   – codex", "│   ⠋ claude", "│   × agy · network"} {
+		if !strings.Contains(view2, want) {
+			t.Fatalf("expected %q with the idle card focused:\n%s", want, view2)
+		}
+	}
+	if strings.Count(view2, "█ ▸") != 1 {
+		t.Fatalf("only the idle card should have the cursor:\n%s", view2)
 	}
 	m, _ = boardKey(m, `ctrl+\`)
 	if !strings.Contains(m.View(), "▸ alpha") || strings.Contains(m.View(), "█ ▸") {

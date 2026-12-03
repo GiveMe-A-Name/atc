@@ -279,7 +279,7 @@ func (m *sessionMinimap) detail(w int, base lipgloss.Style) (string, string) {
 		return "▏ No sessions", "▏"
 	}
 	status := s.EffectiveState()
-	bg, accent := colFocusRunBg, colFocusMeta
+	bg, accent := colFocusIdleBg, colFocusMeta
 	switch status {
 	case state.StateReady:
 		bg, accent = colFocusReadyBg, colReadyBar
