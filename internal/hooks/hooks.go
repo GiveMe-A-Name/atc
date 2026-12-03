@@ -62,6 +62,12 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		return res, err
 	}
 
+	// Read any transcript-backed reply before acquiring the store write lock.
+	var reply string
+	if shouldCaptureReply(agent, event, payload) {
+		reply = extractReply(payload)
+	}
+
 	_, err := store.Update(sessionID, func(s *state.Session) {
 		// Update auto-title from the latest substantive user prompt unless manually locked.
 		if !s.TitleLocked {
@@ -72,7 +78,7 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 			}
 		}
 
-		applyTransition(s, agent, event, payload, now)
+		applyTransition(s, agent, event, payload, reply, now)
 	})
 	return res, err
 }
@@ -89,7 +95,7 @@ func agyPassThrough(event string) string {
 	}
 }
 
-func applyTransition(s *state.Session, agent, event string, payload map[string]any, now time.Time) {
+func applyTransition(s *state.Session, agent, event string, payload map[string]any, reply string, now time.Time) {
 	ev := strings.ToLower(event)
 
 	// Universal explicit test/manual states (e.g. `atc hook claude idle|working|ready|ask|perm|err`)
@@ -115,6 +121,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 		return
 	case "ok", "done", "ready":
 		s.SetReady(now)
+		s.SetLastReply(reply)
 		return
 	}
 
@@ -142,6 +149,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetWorking()
 			} else {
 				s.SetReady(now)
+				s.SetLastReply(reply)
 			}
 		}
 
@@ -172,6 +180,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetErr(classifyErrorReason(errMsg))
 			} else {
 				s.SetReady(now)
+				s.SetLastReply(reply)
 			}
 		case "posttooluse":
 			if s.RawState == state.StatePerm || s.RawState == state.StateErr {
@@ -201,6 +210,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetIdle()
 			} else {
 				s.SetReady(now)
+				s.SetLastReply(reply)
 			}
 		}
 	}
