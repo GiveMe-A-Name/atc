@@ -251,6 +251,9 @@ func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
 		{"codex late tool result", "codex", "PostToolUse", `{"tool_name":"Bash"}`, state.StateReady},
 		{"claude subagent", "claude", "PreToolUse", `{"agent_id":"child","tool_name":"Read"}`, state.StateReady},
 		{"claude running task", "claude", "Stop", `{"background_tasks":[{"type":"shell","status":"running"}]}`, state.StateWorking},
+		{"claude idle reminder after completion", "claude", "Notification", `{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}`, state.StateReady},
+		{"claude untyped notification", "claude", "Notification", `{"message":"Waiting for input"}`, state.StateReady},
+		{"claude informational notification", "claude", "Notification", `{"notification_type":"auth_success"}`, state.StateReady},
 		{"claude scheduled wakeup", "claude", "Stop", `{"background_tasks":[],"session_crons":[{"recurring":true}]}`, state.StateReady},
 		{"claude failed with a running task", "claude", "Stop", `{"error":"timeout","background_tasks":[{"status":"running"}]}`, state.StateErr},
 		{"agy late tool result", "agy", "PostToolUse", `{"toolCall":{"name":"run_command"}}`, state.StateReady},
@@ -283,6 +286,8 @@ func TestBlockingTransitionsClearCompletionMetadata(t *testing.T) {
 		name, agent, event, payload, wantState, wantReason string
 	}{
 		{"permission clears completion", "claude", "PermissionRequest", `{}`, state.StatePerm, "permission"},
+		{"claude permission prompt", "claude", "Notification", `{"notification_type":"permission_prompt"}`, state.StatePerm, "permission"},
+		{"claude elicitation dialog", "claude", "Notification", `{"notification_type":"elicitation_dialog"}`, state.StateAsk, "confirm"},
 		{"ask clears completion", "agy", "PreToolUse", `{"toolCall":{"name":"ask_question"}}`, state.StateAsk, "confirm"},
 		{"error clears completion", "codex", "Stop", `{"error":"HTTP 429 rate limit"}`, state.StateErr, "rate limit"},
 	} {

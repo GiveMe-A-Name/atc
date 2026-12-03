@@ -55,7 +55,7 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 		{"UserPromptSubmit", ""},
 		{"PreToolUse", ""},
 		{"PermissionRequest", ""},
-		{"Notification", "permission_prompt|idle_prompt|elicitation_dialog"},
+		{"Notification", "permission_prompt|elicitation_dialog"},
 		{"Stop", ""},
 	}
 
