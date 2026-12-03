@@ -140,3 +140,50 @@ func TestInspectingACompletionCannotUndoANewPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestBoardClearsResumedCompletionsWithoutWaitingForSweep(t *testing.T) {
+	for _, tc := range []struct {
+		agent, event, payload string
+		highlighted           bool
+	}{
+		{"codex", "PreModelRequest", `{"kind":"sampling","thread_id":"root","session_id":"root"}`, false},
+		{"claude", "PreToolUse", `{"tool_name":"Read","agent_type":"custom-main"}`, true},
+		{"agy", "PreInvocation", `{"invocationNum":1}`, true},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			store, err := state.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Save(state.Session{ID: "session", Agent: tc.agent, Sector: "alpha"}); err != nil {
+				t.Fatal(err)
+			}
+			board := tui.New(config.Config{Sectors: []config.Sector{{Name: "alpha"}}}, "", store)
+			defer board.Close()
+			report := func(event, payload string) string {
+				t.Helper()
+				if _, err := hooks.Handle(store, tc.agent, event, "session", strings.NewReader(payload)); err != nil {
+					t.Fatal(err)
+				}
+				model, _ := board.Update(tui.SessionsChangedMsg{})
+				board = model.(tui.Model)
+				return board.View()
+			}
+			view := report("Stop", `{}`)
+			spinner := "⠋ "
+			if tc.highlighted {
+				spinner = "⠙ "
+				model, _ := board.Update(tui.TickMsg(time.Now().Add(time.Hour)))
+				board = model.(tui.Model)
+				view = board.View()
+			}
+			if !strings.Contains(view, "✓ "+tc.agent) || strings.Contains(view, "· ready") != tc.highlighted {
+				t.Fatalf("expected completion before resuming:\n%s", view)
+			}
+			view = report(tc.event, tc.payload)
+			if strings.Contains(view, "✓") || !strings.Contains(view, spinner+tc.agent) {
+				t.Fatalf("expected a working card and no completion on the map:\n%s", view)
+			}
+		})
+	}
+}

@@ -42,6 +42,16 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 	}
 
 	payload := parseJSON(stdin)
+	switch {
+	case agent == "codex" && strings.EqualFold(event, "PreModelRequest"):
+		if !isCodexForegroundRequest(payload) {
+			return res, nil
+		}
+	case agent == "claude" && strings.EqualFold(event, "PreToolUse"):
+		if payload == nil || firstString(payload, "agent_id") != "" {
+			return res, nil
+		}
+	}
 	now := time.Now()
 
 	// Ensure session exists; if missing, ignore gracefully.
@@ -117,6 +127,8 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	switch agent {
 	case "claude":
 		switch ev {
+		case "pretooluse":
+			resumeCompleted(s)
 		case "notification":
 			ntype := strings.ToLower(firstString(payload, "notification_type", "type", "matcher", "message"))
 			if strings.Contains(ntype, "error") || strings.Contains(ntype, "fail") {
@@ -130,9 +142,13 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.Reason = "confirm"
 			}
 		case "stop":
+			// Claude reports in-flight work separately from future scheduled wakeups.
+			backgroundTasks, _ := payload["background_tasks"].([]any)
 			if errMsg := extractError(payload); errMsg != "" {
 				s.RawState = state.StateErr
 				s.Reason = classifyErrorReason(errMsg)
+			} else if len(backgroundTasks) > 0 {
+				setActivity(s, state.StateWorking)
 			} else {
 				markCompleted(s, now)
 			}
@@ -140,6 +156,8 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 
 	case "codex":
 		switch ev {
+		case "premodelrequest":
+			resumeCompleted(s)
 		case "notification":
 			msg := strings.ToLower(firstString(payload, "type", "notification_type", "message"))
 			if strings.Contains(msg, "error") || strings.Contains(msg, "fail") {
@@ -192,6 +210,30 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				markCompleted(s, now)
 			}
 		}
+	}
+}
+
+func isCodexForegroundRequest(payload map[string]any) bool {
+	if payload == nil || firstString(payload, "agent_id") != "" {
+		return false
+	}
+	// Descendants share the root session ID but issue requests on their own thread.
+	sessionID := firstString(payload, "session_id")
+	threadID := firstString(payload, "thread_id")
+	if threadID != "" && sessionID != "" && threadID != sessionID {
+		return false
+	}
+	switch firstString(payload, "kind") {
+	case "", "sampling", "foreground_compaction":
+		return true
+	default:
+		return false
+	}
+}
+
+func resumeCompleted(s *state.Session) {
+	if s.RawState == state.StateReady || s.RawState == "ok" {
+		setActivity(s, state.StateWorking)
 	}
 }
 

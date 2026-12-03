@@ -45,17 +45,17 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 	events := []struct {
 		name    string
 		matcher string
-		cmd     string
 	}{
-		{"UserPromptSubmit", "", fmt.Sprintf("%s hook claude UserPromptSubmit", quoteBin(atcBin))},
-		{"PermissionRequest", "", fmt.Sprintf("%s hook claude PermissionRequest", quoteBin(atcBin))},
-		{"Notification", "permission_prompt|idle_prompt|elicitation_dialog", fmt.Sprintf("%s hook claude Notification", quoteBin(atcBin))},
-		{"Stop", "", fmt.Sprintf("%s hook claude Stop", quoteBin(atcBin))},
+		{"UserPromptSubmit", ""},
+		{"PreToolUse", ""},
+		{"PermissionRequest", ""},
+		{"Notification", "permission_prompt|idle_prompt|elicitation_dialog"},
+		{"Stop", ""},
 	}
 
 	changed := false
 	for _, ev := range events {
-		if upsertGroupedHook(hooksMap, ev.name, ev.matcher, ev.cmd) {
+		if upsertGroupedHook(hooksMap, ev.name, ev.matcher, atcBin, "claude") {
 			changed = true
 		}
 	}
@@ -84,17 +84,17 @@ func setupCodex(path, atcBin string, dryRun bool) SetupReport {
 	events := []struct {
 		name    string
 		matcher string
-		cmd     string
 	}{
-		{"UserPromptSubmit", "", fmt.Sprintf("%s hook codex UserPromptSubmit", quoteBin(atcBin))},
-		{"PermissionRequest", "", fmt.Sprintf("%s hook codex PermissionRequest", quoteBin(atcBin))},
-		{"PostToolUse", "", fmt.Sprintf("%s hook codex PostToolUse", quoteBin(atcBin))},
-		{"Stop", "", fmt.Sprintf("%s hook codex Stop", quoteBin(atcBin))},
+		{"UserPromptSubmit", ""},
+		{"PreModelRequest", ""},
+		{"PermissionRequest", ""},
+		{"PostToolUse", ""},
+		{"Stop", ""},
 	}
 
 	changed := false
 	for _, ev := range events {
-		if upsertGroupedHook(hooksMap, ev.name, ev.matcher, ev.cmd) {
+		if upsertGroupedHook(hooksMap, ev.name, ev.matcher, atcBin, "codex") {
 			changed = true
 		}
 	}
@@ -199,7 +199,22 @@ func makeGroupedEntry(matcher, cmd string) map[string]any {
 	return entry
 }
 
-func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, cmd string) bool {
+// Match commands written by setup-hooks, including an earlier install of the same binary.
+func installedHookCommand(command, args, atcBin string) bool {
+	oldBin, ok := strings.CutSuffix(command, args)
+	if !ok {
+		return false
+	}
+	if len(oldBin) >= 2 && oldBin[0] == '\'' && oldBin[len(oldBin)-1] == '\'' {
+		oldBin = strings.ReplaceAll(oldBin[1:len(oldBin)-1], `'\''`, "'")
+	}
+	name := filepath.Base(oldBin)
+	return (name == "atc" || name == filepath.Base(atcBin)) && command == quoteBin(oldBin)+args
+}
+
+func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, atcBin, agent string) bool {
+	args := " hook " + agent + " " + eventName
+	cmd := quoteBin(atcBin) + args
 	var list []any
 	if existing, ok := hooksMap[eventName].([]any); ok {
 		list = existing
@@ -207,6 +222,7 @@ func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, cmd string) 
 	desiredHandler := map[string]any{"type": "command", "command": cmd, "timeout": 5}
 	desiredHandlerJSON, _ := json.Marshal(desiredHandler)
 
+	changed := false
 	// Check if an ATC hook handler already exists for this event, preserving any sibling handlers.
 	for i, item := range list {
 		m, ok := item.(map[string]any)
@@ -222,12 +238,18 @@ func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, cmd string) 
 			if !ok {
 				continue
 			}
-			if existingCmd, ok := hm["command"].(string); ok && strings.Contains(existingCmd, " hook ") && strings.Contains(existingCmd, eventName) {
+			if existingCmd, ok := hm["command"].(string); ok && installedHookCommand(existingCmd, args, atcBin) {
 				existingHandlerJSON, _ := json.Marshal(hm)
 				existingMatcher, hasMatcher := m["matcher"]
 				matcherMatches := (!hasMatcher && matcher == "") || (hasMatcher && fmt.Sprint(existingMatcher) == matcher)
+				if !matcherMatches && len(inner) > 1 {
+					// Move only ATC to its own group so siblings keep their matcher.
+					m["hooks"] = append(inner[:j], inner[j+1:]...)
+					changed = true
+					break
+				}
 				if string(existingHandlerJSON) == string(desiredHandlerJSON) && matcherMatches {
-					return false
+					return changed
 				}
 				inner[j] = desiredHandler
 				m["hooks"] = inner
