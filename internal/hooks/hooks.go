@@ -148,7 +148,16 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	case "codex":
 		switch ev {
 		case "premodelrequest":
-			s.ResumeIfCompleted()
+			switch s.RawState {
+			case "", state.StateIdle:
+				// /goal can start sampling without UserPromptSubmit. A standalone
+				// compaction can also run while idle without starting a goal turn.
+				if firstString(payload, "kind") != "foreground_compaction" {
+					s.SetWorking()
+				}
+			case state.StateReady:
+				s.SetWorking()
+			}
 		case "notification":
 			msg := strings.ToLower(firstString(payload, "type", "notification_type", "message"))
 			if strings.Contains(msg, "error") || strings.Contains(msg, "fail") {
