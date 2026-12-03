@@ -18,7 +18,7 @@ An attention-first, borderless TUI for supervising parallel CLI coding agents (`
   - Inside an agent terminal, `Ctrl+\` detaches back to that agent's card, and `Ctrl+/` opens a temporary full-screen `$SHELL` in the session's workspace (type `exit` or press `Ctrl-D` to return straight to the agent). Use `N` / `X` on the board to add or remove workspaces.
   - From the map or cards, press `Ctrl+/` to open a temporary full-screen `$SHELL` in the selected workspace. Type `exit` or press `Ctrl-D` to return.
 - **Safe Agent Close**: `x` opens a confirmation dialog before stopping the agent process and removing its session. Cancel is selected by default; use `Tab` / `h` / `l` to select and `Enter` to accept, `y` to confirm directly, or `n` / `Esc` to cancel.
-- **Zero-Form Spawn & Hook Auto-Naming**: Press `n` + single key (`c`/`x`/`a`) to jump directly into the agent; hooks update status and derive a short task title from the first prompt. Agent activity, permission requests and errors come from hook events. ATC polls zmx to check whether sessions still exist.
+- **Quick Agent Spawn & Hook Auto-Naming**: Press `n` to open the centered agent picker for the selected workspace, then press `1`/`2`/`3` (`claude`/`codex`/`agy`), `4`/`Esc` to cancel, or use `Tab` / `h` / `l` + `Enter` (defaults to the last used agent); hooks update status and derive a short task title from the first prompt. Agent activity, permission requests and errors come from hook events. ATC polls zmx to check whether sessions still exist.
 
 ## Quick Start
 
