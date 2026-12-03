@@ -311,16 +311,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err != nil {
 			m.statusMsg = msg.Err.Error()
 		}
-		// Acknowledging a completion changes its display, not the hook-reported state.
 		if msg.Err == nil && msg.SessionID != "" {
-			if cur, err := m.store.Load(msg.SessionID); err == nil {
-				if !cur.SeenAfterComplete && cur.RawState == state.StateReady {
-					_, _ = m.store.Update(msg.SessionID, func(s *state.Session) {
-						if s.UpdatedAt.Equal(cur.UpdatedAt) {
-							s.MarkSeen()
-						}
-					})
-				}
+			if visited, err := m.store.Load(msg.SessionID); err == nil {
+				_ = m.acknowledgeCompletion(visited)
 			}
 		}
 		// Keep cursor right where it was (spatial stability) and refresh state.
@@ -645,12 +638,25 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.attach(id, sec.Name, sec.Path, cmd)
 }
 
+// An older view must not acknowledge a completion that arrived after it.
+func (m Model) acknowledgeCompletion(viewed state.Session) error {
+	if viewed.RawState != state.StateReady || viewed.SeenAfterComplete {
+		return nil
+	}
+	_, err := m.store.Update(viewed.ID, func(s *state.Session) {
+		if s.UpdatedAt.Equal(viewed.UpdatedAt) {
+			s.MarkSeen()
+		}
+	})
+	return err
+}
+
 type sessionExec struct {
 	board      Model
 	sessionID  string
 	sectorName string
 	shellDir   string
-	initialCmd *exec.Cmd
+	nextCmd    *exec.Cmd
 
 	stdin  io.Reader
 	stdout io.Writer
@@ -662,8 +668,9 @@ func (e *sessionExec) SetStdout(w io.Writer) { e.stdout = w }
 func (e *sessionExec) SetStderr(w io.Writer) { e.stderr = w }
 
 func (e *sessionExec) Run() error {
-	cmd := e.initialCmd
 	for {
+		cmd := e.nextCmd
+		e.nextCmd = nil
 		outcome, err := zmx.RunAttached(cmd, e.stdin, e.stdout, e.showMinimap)
 		if err != nil {
 			return err
@@ -686,6 +693,10 @@ func (e *sessionExec) Run() error {
 				}
 			}
 		}
+		// A switch from the minimap already prepared the next attach command.
+		if e.nextCmd != nil {
+			continue
+		}
 		next, err := zmx.Attach(e.sessionID)
 		if err != nil {
 			if errors.Is(err, zmx.ErrSessionNotFound) {
@@ -693,19 +704,20 @@ func (e *sessionExec) Run() error {
 			}
 			return err
 		}
-		cmd = next
+		e.nextCmd = next
 	}
 }
 
 func (m Model) attach(id, sectorName, shellDir string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
-	return m, tea.Exec(&sessionExec{
+	session := &sessionExec{
 		board:      m,
 		sessionID:  id,
 		sectorName: sectorName,
 		shellDir:   shellDir,
-		initialCmd: cmd,
-	}, func(err error) tea.Msg {
-		return AttachDoneMsg{SessionID: id, Err: err}
+		nextCmd:    cmd,
+	}
+	return m, tea.Exec(session, func(err error) tea.Msg {
+		return AttachDoneMsg{SessionID: session.sessionID, Err: err}
 	})
 }
 
@@ -717,11 +729,7 @@ func (m *Model) markFocusedSeen() {
 	if s.RawState != state.StateReady || s.SeenAfterComplete {
 		return
 	}
-	if _, err := m.store.Update(s.ID, func(cur *state.Session) {
-		if cur.UpdatedAt.Equal(s.UpdatedAt) {
-			cur.MarkSeen()
-		}
-	}); err != nil && !os.IsNotExist(err) {
+	if err := m.acknowledgeCompletion(s); err != nil && !os.IsNotExist(err) {
 		m.statusMsg = err.Error()
 	}
 	m.reloadSessions()

@@ -609,6 +609,7 @@ done
 	expect("Write guide")
 	key("\x1b[B")
 	expect("No sessions")
+	key("\r") // An empty workspace has no attach target.
 	key("\x1b[A")
 	expect("Write guide")
 	key("\x1b[A")
@@ -651,6 +652,41 @@ done
 	}
 	key("ok\r")
 	expect("AGENT-ECHO:ok:")
+
+	// Switch to a live sibling and back without feeding Enter to either draft.
+	secondPIDBytes, err := os.ReadFile(filepath.Join(project, "agent.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondPID := strings.TrimSpace(string(secondPIDBytes))
+	key("kept")
+	expect("kept")
+	key("\x14")
+	expect("Enter attach")
+	key("\x1b[B")
+	expect("Second tool")
+	key("\r")
+	expect("Cannot attach") // Snapshot-only record has no live zmx process.
+	key("\x1b[A")
+	expect("▸[–]")
+	key("\x1b[D")
+	expect("Fix token refresh race")
+	key("\r")
+	expect("AGENT-UP:" + agentPID)
+	key("in-first\r")
+	expect("AGENT-ECHO:in-first:" + agentPID)
+	key("\x1c")
+	expect("quit")
+	key("\r") // Board cursor follows the session we just detached from.
+	expect("AGENT-UP:" + agentPID)
+	key("\x14")
+	expect("Fix token refresh race")
+	key("\x1b[C")
+	expect("▸ –")
+	key("\r")
+	expect("kept")
+	key("-draft\r")
+	expect("AGENT-ECHO:kept-draft:" + secondPID)
 
 	// 4. If the agent session ends while the temporary shell is open, exiting
 	// the shell returns cleanly to the board without an error banner.

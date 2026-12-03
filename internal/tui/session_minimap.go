@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/qixuan/atc/internal/state"
+	"github.com/qixuan/atc/internal/zmx"
 )
 
 // sessionMinimap borrows board ordering and marker styles, but owns its cursor.
@@ -25,6 +27,8 @@ type sessionMinimap struct {
 	current       string
 	currentLabel  string
 	agentCount    int
+	nextCmd       *exec.Cmd
+	attachError   string
 	paintErr      error
 	out           io.Writer
 	width, height int
@@ -42,8 +46,9 @@ func (e *sessionExec) showMinimap() error {
 		m.agentCount += len(m.board.sectorTasks(i))
 	}
 	m.board.focusByID(m.current)
-	if s, ok := m.board.focusedSession(); ok && s.ID == m.current {
-		m.currentLabel = fmt.Sprintf("%s #%d", mapText(s.Sector), m.board.agentIdx+1)
+	visited, _ := m.board.focusedSession()
+	if visited.ID == m.current {
+		m.currentLabel = fmt.Sprintf("%s #%d", mapText(visited.Sector), m.board.agentIdx+1)
 	}
 	m.width, m.height = m.board.width, m.board.height
 	if f, ok := e.stdin.(term.File); ok {
@@ -72,16 +77,42 @@ func (e *sessionExec) showMinimap() error {
 	if err != nil {
 		return err
 	}
+	if m.nextCmd != nil && m.paintErr == nil {
+		s, _ := m.board.focusedSession()
+		if visited.ID == m.current {
+			_ = e.board.acknowledgeCompletion(visited)
+		}
+		e.sessionID, e.sectorName, e.shellDir = s.ID, s.Sector, s.Cwd
+		if e.shellDir == "" {
+			e.shellDir = m.board.cfg.Sectors[m.board.workspaceIdx].Path
+		}
+		e.nextCmd = m.nextCmd
+	}
 	return m.paintErr
 }
 
 func (m *sessionMinimap) Init() tea.Cmd { return nil }
 func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	key, ok := msg.(tea.KeyMsg)
-	if !ok {
+	if !ok || m.nextCmd != nil {
 		return m, nil
 	}
+	m.attachError = ""
 	switch key.String() {
+	case "enter":
+		s, ok := m.board.focusedSession()
+		if !ok {
+			return m, nil
+		}
+		if s.ID == m.current {
+			return m, tea.Quit
+		}
+		cmd, err := zmx.Attach(s.ID)
+		if err == nil {
+			m.nextCmd = cmd
+			return m, tea.Quit
+		}
+		m.attachError = "Cannot attach: " + mapText(err.Error())
 	case "esc", "ctrl+t", "ctrl+c":
 		return m, tea.Quit
 	case "up", "k":
@@ -169,15 +200,19 @@ func (m *sessionMinimap) panel() string {
 	}
 	lines[0] = base.Bold(true).Render("ATC") + base.Render("  "+ansi.Truncate(header, w-5, "…"))
 	title, reply := m.detail(w, base)
-	hint := "↑↓ workspace   ←→ session   Esc close"
+	hint := "↑↓ workspace   ←→ session   Enter attach   Esc close"
 	if w < lipgloss.Width(hint) {
-		hint = "↑↓ ws  ←→ agent  Esc"
+		hint = "↑↓ ws ←→ Enter Esc"
 	}
 	lines = append(lines, title, reply)
 	if showLegend {
 		lines = append(lines, base.Faint(true).Render("[ ] current session   ▸ inspecting"))
 	}
-	lines = append(lines, base.Faint(true).Render(ansi.Truncate(hint, w, "…")))
+	if m.attachError != "" {
+		lines = append(lines, base.Foreground(colErrBar).Render(ansi.Truncate(m.attachError, w, "…")))
+	} else {
+		lines = append(lines, base.Faint(true).Render(ansi.Truncate(hint, w, "…")))
+	}
 	for i, line := range lines {
 		lines[i] = base.Width(w).MaxWidth(w).MaxHeight(1).Render(line)
 	}
