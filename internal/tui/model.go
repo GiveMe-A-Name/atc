@@ -35,8 +35,6 @@ const (
 
 	colIdleBar        = lipgloss.Color("#322D2B")
 	colWorkBar        = lipgloss.Color("#5C97C9")
-	colWorkTitle      = lipgloss.Color("#D6D0CA")
-	colWorkMeta       = lipgloss.Color("#6897BF")
 	colReadyQuietBar  = lipgloss.Color("#365944")
 	colReadyQuietMeta = lipgloss.Color("#4B6B58")
 	colReadyBar       = lipgloss.Color("#63C48A")
@@ -932,17 +930,12 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 
 	switch eff {
 	case state.StateWorking:
-		bg = lipgloss.Color("#19212A")
-		barChar = "▎"
-		barColor = colWorkBar
-		titleColor = colWorkTitle
-		metaColor = colWorkMeta
-		cueColor = colWorkBar
-		spin := spinnerFrames[m.spinIdx%len(spinnerFrames)]
-		subText = fmt.Sprintf("%s %s", spin, s.Agent)
+		subText = spinnerFrames[m.spinIdx] + " " + s.Agent
 		if focused {
 			bg = colFocusWorkBg
+			barColor = colWorkBar
 			metaColor = colWorkBar
+			cueColor = colWorkBar
 		}
 	case state.StateReadyQuiet:
 		bg = colCanvas
