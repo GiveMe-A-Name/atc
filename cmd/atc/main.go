@@ -398,8 +398,9 @@ Flags:
 `,
 	"ls": `Usage: atc ls
 
-List active ATC sessions currently alive in zmx along with their sector,
-agent type, title, and effective state.
+List live zmx sessions and resumable offline ATC sessions. Each row shows
+the session ID, sector, agent type, title, and effective state.
+Resumable offline sessions are shown as idle.
 `,
 	"config": `Usage: atc config
 
@@ -420,7 +421,7 @@ Usage:
   atc setup-hooks [--dry-run] [--bin PATH] Install hooks for claude, codex, and agy
   atc hook [--session ID] <agent> <event>  Hook callback invoked by agent CLIs
   atc rename [--session ID] <title>        Rename a running session
-  atc ls                                   List active ATC sessions
+  atc ls                                   List live and resumable ATC sessions
   atc config                               Print config file path (creating starter if needed)
   atc help [command]                       Show help for atc or a specific command
 
