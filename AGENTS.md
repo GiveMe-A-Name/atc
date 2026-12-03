@@ -7,10 +7,14 @@ Tests in this repository verify **external user-facing behavior** (CLI commands,
 | Rule | Enforced by |
 | :--- | :--- |
 | Every `*_test.go` must use a black-box external package (`package <pkg>_test`) so tests cannot reach unexported helpers, private fields, or internal render methods | Go compiler + `TestRepoTestDiscipline` ([cmd/atc/testguard_test.go](cmd/atc/testguard_test.go)) on `go test ./...` |
-| Keep pure internal helpers unexported (`slugFromPrompt`, `matchAncestorPID`, `detectUpstreamError`, etc.); do not add test-only monkey-patch vars or `ForTest` exports | Go compiler (visibility) + code review |
+| Keep pure internal helpers unexported (`titleFromPrompt`, `matchAncestorPID`, `classifyErrorReason`, etc.); do not add test-only monkey-patch vars or `ForTest` exports | Go compiler (visibility) + code review |
 | Do not add direct `*_test.go` files under internal plumbing packages (`internal/state`); exercise their behavior through user-facing packages (`internal/tui`, `internal/hooks`, `cmd/atc`) | `TestRepoTestDiscipline` ([cmd/atc/testguard_test.go](cmd/atc/testguard_test.go)) on `go test ./...` |
 | Do not assert raw ANSI color escape codes (`48;2;`, `38;2;`, `\x1b[`) or `SetColorProfile` in `internal/tui/*_test.go`; assert visible text and state changes in `View()` | `TestRepoTestDiscipline` ([cmd/atc/testguard_test.go](cmd/atc/testguard_test.go)) on `go test ./...` |
-| Exercise real zmx flows in an isolated ATC state directory | Black-box integration tests |
+| Mutate session status only through `state.Session` transition methods (`SetIdle`, `SetWorking`, `SetReady`, `SetAsk`, `SetPerm`, `SetErr`, `MarkSeen`, `ResumeIfCompleted`); never assign directly to `RawState`, `Reason`, `CompletedAt`, or `SeenAfterComplete` outside `internal/state` | `TestRepoTestDiscipline` ([cmd/atc/testguard_test.go](cmd/atc/testguard_test.go)) on `go test ./...` |
+| Derive agent status exclusively from hook events; never scrape `zmx` terminal output in `internal/tui` (`zmx` only reports session liveness) | `internal/zmx` API surface + `TestRepoTestDiscipline` ([cmd/atc/testguard_test.go](cmd/atc/testguard_test.go)) on `go test ./...` |
+| `setup-hooks` must preserve sibling hooks/settings, quote binary paths POSIX-safely via `quoteBin`, refuse to overwrite malformed JSON, and converge idempotently | Black-box contract tests in [internal/hooks/setup_test.go](internal/hooks/setup_test.go) on `go test ./...` |
+| Write temporary mockup or screenshot `*.png` / `*.gif` files to `/tmp`, not the repository (unless intentional documentation assets under `docs/`) | `TestRepoTestDiscipline` ([cmd/atc/testguard_test.go](cmd/atc/testguard_test.go)) on `go test ./...` |
+| Exercise real zmx flows in an isolated ATC state directory | Black-box integration tests ([cmd/atc/session_test.go](cmd/atc/session_test.go)) |
 
 ### Exceptions
 

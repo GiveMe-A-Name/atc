@@ -72,6 +72,14 @@ func TestRepoTestDiscipline(t *testing.T) {
 		}
 		rel = filepath.ToSlash(rel)
 
+		// Rule 6: Keep temporary mockup/screenshot images out of the repository (write to /tmp instead).
+		lowExt := strings.ToLower(filepath.Ext(d.Name()))
+		if (lowExt == ".png" || lowExt == ".gif") && !strings.HasPrefix(rel, "docs/") {
+			violations = append(violations,
+				rel+": temporary mockup/screenshot images (*.png, *.gif) must be written to /tmp, not the repository (see AGENTS.md)")
+			return nil
+		}
+
 		if strings.HasSuffix(d.Name(), ".go") && !strings.HasSuffix(d.Name(), "_test.go") {
 			violations = append(violations, checkProductionSource(fset, path, rel)...)
 			return nil
