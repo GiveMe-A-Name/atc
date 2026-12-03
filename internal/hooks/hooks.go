@@ -137,7 +137,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetErr(classifyErrorReason(ntype))
 			} else if strings.Contains(ntype, "permission") {
 				s.SetPerm("permission")
-			} else {
+			} else if strings.EqualFold(firstString(payload, "notification_type", "type", "matcher"), "elicitation_dialog") {
 				s.SetAsk("confirm")
 			}
 		case "stop":
