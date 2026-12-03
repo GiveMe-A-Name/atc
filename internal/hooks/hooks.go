@@ -85,18 +85,10 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	// Universal explicit test/manual states (e.g. `atc hook claude idle|working|ready|ask|perm|err`)
 	switch ev {
 	case "idle":
-		s.RawState = state.StateIdle
-		s.Reason = ""
-		s.CompletedAt = nil
-		s.SeenAfterComplete = false
-		s.PendingToolAt = nil
+		setActivity(s, state.StateIdle)
 		return
 	case "run", "running", "working", "userpromptsubmit", "preinvocation":
-		s.RawState = state.StateWorking
-		s.Reason = ""
-		s.CompletedAt = nil
-		s.SeenAfterComplete = false
-		s.PendingToolAt = nil
+		setActivity(s, state.StateWorking)
 		return
 	case "err", "error":
 		s.RawState = state.StateErr
@@ -169,8 +161,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			}
 		case "posttooluse":
 			if s.RawState == state.StatePerm || s.RawState == state.StateErr {
-				s.RawState = state.StateRun
-				s.Reason = ""
+				setActivity(s, state.StateWorking)
 			}
 		}
 
@@ -184,8 +175,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			}
 		case "posttooluse":
 			if s.RawState == state.StateAsk || s.RawState == state.StatePerm || s.RawState == state.StateErr {
-				s.RawState = state.StateRun
-				s.Reason = ""
+				setActivity(s, state.StateWorking)
 			}
 			s.PendingToolAt = nil
 		case "stop":
@@ -194,11 +184,23 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			if reason == "ERROR" || errMsg != "" {
 				s.RawState = state.StateErr
 				s.Reason = classifyErrorReason(errMsg)
+			} else if idle, reported := payload["fullyIdle"].(bool); reported && !idle {
+				setActivity(s, state.StateWorking)
+			} else if reason == "USER_CANCELED" {
+				setActivity(s, state.StateIdle)
 			} else {
 				markCompleted(s, now)
 			}
 		}
 	}
+}
+
+func setActivity(s *state.Session, activity string) {
+	s.RawState = activity
+	s.Reason = ""
+	s.CompletedAt = nil
+	s.SeenAfterComplete = false
+	s.PendingToolAt = nil
 }
 
 func markCompleted(s *state.Session, now time.Time) {

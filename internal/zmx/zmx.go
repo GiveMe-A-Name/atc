@@ -171,14 +171,6 @@ func List() (map[string]int, error) {
 	return sessions, nil
 }
 
-func CaptureTail(id string) (string, error) {
-	dir, err := socketDir()
-	if err != nil {
-		return "", err
-	}
-	return run(dir, 2*time.Second, "history", "atc-"+id, "--scrollback", "8")
-}
-
 func Kill(id string) error {
 	dir, err := socketDir()
 	if err != nil {

@@ -14,7 +14,7 @@ An attention-first, borderless TUI for supervising parallel CLI coding agents (`
 - **Per-Agent Proxy Isolation**: Configure independent proxies per agent via `atc proxy <claude|codex|agy> <url|direct|clear>` with automatic `NO_PROXY=localhost,127.0.0.1,::1` protection.
 - **Keyboard navigation**: Start on the map and use `h/j/k/l` or the arrow keys to move between workspaces. `Tab` or `Shift+Tab` toggles focus between the map and the cards. In the cards, `j/k` or Up/Down selects an agent and `Enter` attaches. `Ctrl-\` detaches back to the selected card. Use `N` / `X` to add or remove workspaces.
 - **Safe Agent Close**: `x` opens a confirmation dialog before stopping the agent process and removing its session. Cancel is selected by default; use `Tab` / `h` / `l` to select and `Enter` to accept, `y` to confirm directly, or `n` / `Esc` to cancel.
-- **Zero-Form Spawn & Hook Auto-Naming**: Press `n` + single key (`c`/`x`/`a`) to jump directly into the agent; hooks update status and derive a short task title from the first prompt.
+- **Zero-Form Spawn & Hook Auto-Naming**: Press `n` + single key (`c`/`x`/`a`) to jump directly into the agent; hooks update status and derive a short task title from the first prompt. Agent activity, permission requests and errors come from hook events. ATC polls zmx to check whether sessions still exist.
 
 ## Quick Start
 

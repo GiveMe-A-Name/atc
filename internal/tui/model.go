@@ -274,16 +274,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err != nil {
 			m.statusMsg = msg.Err.Error()
 		}
-		// Returning from an agent terminal means the user has seen any finished output:
-		// transition unread `ready` -> `idle` deterministically.
+		// Acknowledging a completion changes its display, not the hook-reported state.
 		if msg.Err == nil && msg.SessionID != "" {
 			if cur, err := m.store.Load(msg.SessionID); err == nil {
-				if cur.RawState == state.StateReady || cur.RawState == "ok" {
+				if !cur.SeenAfterComplete && (cur.RawState == state.StateReady || cur.RawState == "ok") {
 					_, _ = m.store.Update(msg.SessionID, func(s *state.Session) {
-						s.RawState = state.StateIdle
-						s.Reason = ""
-						s.CompletedAt = nil
-						s.SeenAfterComplete = false
+						if s.UpdatedAt.Equal(cur.UpdatedAt) {
+							s.SeenAfterComplete = true
+						}
 					})
 				}
 			}
@@ -562,80 +560,22 @@ func (m *Model) reconcileSessions() {
 		return
 	}
 
+	// zmx is authoritative for session existence. Agent state comes from hooks.
 	changed := false
 	for _, s := range m.sessions {
-		pid, exists := sessions[s.ID]
-		if !exists {
-			// Another board can observe the record just before zmx starts.
-			if time.Since(s.CreatedAt) > 5*time.Second {
-				if err := m.store.Delete(s.ID); err != nil {
-					m.statusMsg = err.Error()
-					continue
-				}
-				changed = true
-			}
+		// Another board can observe the record just before zmx starts.
+		if _, exists := sessions[s.ID]; exists || time.Since(s.CreatedAt) <= 5*time.Second {
 			continue
 		}
-		if pid == 0 {
+		if err := m.store.Delete(s.ID); err != nil {
+			m.statusMsg = err.Error()
 			continue
 		}
-		// Lightweight tail inspection for live upstream/network errors and agy permission prompts.
-		if s.RawState == state.StateWorking || s.RawState == state.StateIdle || s.RawState == "run" {
-			if tail, err := zmx.CaptureTail(s.ID); err == nil {
-				if errReason := detectUpstreamError(tail); errReason != "" {
-					_, _ = m.store.Update(s.ID, func(cur *state.Session) {
-						cur.RawState = state.StateErr
-						cur.Reason = errReason
-					})
-					changed = true
-				} else if s.Agent == "agy" && (s.RawState == state.StateWorking || s.RawState == "run") && looksLikePermissionPrompt(tail) {
-					_, _ = m.store.Update(s.ID, func(cur *state.Session) {
-						cur.RawState = state.StatePerm
-						cur.Reason = "permission"
-					})
-					changed = true
-				}
-			}
-		}
+		changed = true
 	}
 	if changed {
 		m.reloadSessions()
 	}
-}
-
-func detectUpstreamError(tail string) string {
-	low := strings.ToLower(tail)
-	switch {
-	case strings.Contains(low, "location is not supported") || strings.Contains(low, "failed_precondition"):
-		return "geo/proxy"
-	case strings.Contains(low, "429") || strings.Contains(low, "rate limit exceeded") || strings.Contains(low, "quota exceeded"):
-		return "rate limit"
-	case strings.Contains(low, "econnreset") || strings.Contains(low, "econnrefused") || strings.Contains(low, "fetch failed") || strings.Contains(low, "network error"):
-		return "network"
-	case strings.Contains(low, "etimedout") || strings.Contains(low, "request timed out"):
-		return "timeout"
-	case strings.Contains(low, "502 bad gateway") || strings.Contains(low, "503 service") || strings.Contains(low, "overloaded_error") || strings.Contains(low, "internal server error"):
-		return "upstream"
-	default:
-		return ""
-	}
-}
-
-func looksLikePermissionPrompt(tail string) bool {
-	low := strings.ToLower(tail)
-	cues := []string{
-		"allow once",
-		"always allow",
-		"approve command",
-		"permission required",
-		"do you want to run",
-	}
-	for _, c := range cues {
-		if strings.Contains(low, c) {
-			return true
-		}
-	}
-	return false
 }
 
 // ---------------- Rendering (V3 OpenCode Warm Borderless) ----------------

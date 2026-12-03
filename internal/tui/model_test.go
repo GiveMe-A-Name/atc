@@ -141,8 +141,8 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	um, _ = m.Update(tui.AttachDoneMsg{SessionID: "3"})
 	m = um.(tui.Model)
 	s3, _ := store.Load("3")
-	if s3.RawState != state.StateIdle || !strings.Contains(m.View(), "⠙ ! – ? ×") {
-		t.Fatalf("expected session 3 to become idle after attachDone, got %q", s3.RawState)
+	if s3.RawState != state.StateReady || !s3.SeenAfterComplete || !strings.Contains(m.View(), "⠙ ! – ? ×") {
+		t.Fatalf("expected session 3 to retain its reported completion and display as idle after inspection: %+v", s3)
 	}
 
 	// Test inline sector creation (N) and removal (X) via persisted config + rendered view.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -46,11 +47,11 @@ type Session struct {
 }
 
 // EffectiveState applies two-stage readiness with the automatic sweep cadence:
-// - err (coral red), perm (warm violet), and ask (amber) surface immediately.
-// - ready finished during the active sweep countdown displays as ready_quiet
-//   (honestly stopped with a dim green hairline, no spinner, no background lift).
-// - once sweep opens (lastSweepAt >= completed_at), ready lifts into highlighted sage green.
-// - working stays soft steel-blue; idle stays dim warm gray.
+//   - err (coral red), perm (warm violet), and ask (amber) surface immediately.
+//   - ready finished during the active sweep countdown displays as ready_quiet
+//     (honestly stopped with a dim green hairline, no spinner, no background lift).
+//   - once sweep opens (lastSweepAt >= completed_at), ready lifts into highlighted sage green.
+//   - working stays soft steel-blue; idle stays dim warm gray.
 func (s Session) EffectiveState(lastSweepAt time.Time) string {
 	switch s.RawState {
 	case StateErr, StatePerm, StateAsk:
@@ -96,10 +97,39 @@ func (st *Store) Path(id string) string {
 	return filepath.Join(st.Dir, id+".json")
 }
 
+// Hook processes and the board can update the same session concurrently. Lock
+// the directory because each save replaces the session file with a new inode.
+func (st *Store) lockWrites() (*os.File, error) {
+	dir, err := os.Open(st.Dir)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return dir, nil // closing the descriptor releases the lock
+}
+
 func (st *Store) Save(s Session) error {
 	if err := os.MkdirAll(st.Dir, 0o755); err != nil {
 		return err
 	}
+	lock, err := st.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return st.save(s)
+}
+
+func (st *Store) save(s Session) error {
 	if s.UpdatedAt.IsZero() {
 		s.UpdatedAt = time.Now()
 	}
@@ -128,7 +158,15 @@ func (st *Store) Load(id string) (Session, error) {
 }
 
 func (st *Store) Delete(id string) error {
-	err := os.Remove(st.Path(id))
+	lock, err := st.lockWrites()
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	err = os.Remove(st.Path(id))
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -136,13 +174,18 @@ func (st *Store) Delete(id string) error {
 }
 
 func (st *Store) Update(id string, mutate func(*Session)) (Session, error) {
+	lock, err := st.lockWrites()
+	if err != nil {
+		return Session{}, err
+	}
+	defer lock.Close()
 	s, err := st.Load(id)
 	if err != nil {
 		return s, err
 	}
 	mutate(&s)
 	s.UpdatedAt = time.Now()
-	if err := st.Save(s); err != nil {
+	if err := st.save(s); err != nil {
 		return s, err
 	}
 	return s, nil
