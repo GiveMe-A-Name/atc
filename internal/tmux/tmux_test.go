@@ -1,4 +1,4 @@
-package tmux
+package tmux_test
 
 import (
 	"fmt"
@@ -7,14 +7,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qixuan/atc/internal/tmux"
 )
 
-func TestServerConfigEnablesShiftEnterExtendedKeys(t *testing.T) {
-	if err := CheckInstalled(); err != nil {
+func TestSpawnSupportsShiftEnterAndMouseScroll(t *testing.T) {
+	if err := tmux.CheckInstalled(); err != nil {
 		t.Skip("tmux not installed")
 	}
 
 	sock := fmt.Sprintf("atc-test-%d", os.Getpid())
+	t.Setenv("ATC_TMUX_SOCKET", sock)
 	runSock := func(args ...string) (string, error) {
 		full := append([]string{"-L", sock}, args...)
 		out, err := exec.Command("tmux", full...).CombinedOutput()
@@ -24,58 +27,49 @@ func TestServerConfigEnablesShiftEnterExtendedKeys(t *testing.T) {
 		_, _ = runSock("kill-server")
 	}()
 
-	// Start server and configure options BEFORE new-session (matching Spawn order)
-	// so even the very first pane is created with extended-keys active.
-	if out, err := runSock("start-server", ";", "set-option", "-s", "exit-empty", "off"); err != nil {
-		t.Fatalf("start-server failed: %v (%s)", err, out)
-	}
-
-	// Apply server config twice to verify idempotency (no duplicate array entries).
-	for i := 0; i < 2; i++ {
-		for _, c := range serverConfigCommands(`C-\`) {
-			_, _ = runSock(c...)
-		}
-	}
-
-	if out, err := runSock("new-session", "-d", "-s", "t", "cat -v"); err != nil {
-		t.Fatalf("new-session failed: %v (%s)", err, out)
-	}
-	_, _ = runSock("set-option", "-s", "exit-empty", "on")
-
-	opts, err := runSock("show-options", "-s")
+	// Exercise the real exported Spawn entrypoint on an isolated tmux socket.
+	target, err := tmux.Spawn("test1", "alpha", "claude", "cat -v", t.TempDir(), `C-\`, nil, nil)
 	if err != nil {
-		t.Fatalf("show-options -s failed: %v (%s)", err, opts)
+		t.Fatalf("tmux.Spawn failed: %v", err)
 	}
-	for _, want := range []string{
-		"extended-keys always",
-		"extended-keys-format csi-u",
-		"terminal-features[10] *:extkeys:RGB",
-		"terminal-overrides[10] *256col*:Tc",
-	} {
-		if !strings.Contains(opts, want) {
-			t.Fatalf("expected %q in tmux server options:\n%s", want, opts)
-		}
-	}
+	// Re-applying ConfigureServer (as AttachCmd does) must stay idempotent.
+	tmux.ConfigureServer(`C-\`)
 
-	time.Sleep(200 * time.Millisecond)
-	if out, err := runSock("send-keys", "-t", "t", "S-Enter", "Enter"); err != nil {
+	// User-facing behavior 1: Shift+Enter delivers CSI-u newline sequence to the agent pane.
+	time.Sleep(250 * time.Millisecond)
+	if out, err := runSock("send-keys", "-t", target, "S-Enter", "Enter"); err != nil {
 		t.Fatalf("send-keys failed: %v (%s)", err, out)
 	}
 	time.Sleep(200 * time.Millisecond)
 
-	pane, err := runSock("capture-pane", "-t", "t", "-p")
+	pane, err := tmux.CaptureTail(target, 12)
 	if err != nil {
-		t.Fatalf("capture-pane failed: %v (%s)", err, pane)
+		t.Fatalf("CaptureTail failed: %v", err)
 	}
 	if !strings.Contains(pane, "^[[13;2u") {
 		t.Fatalf("expected CSI-u Shift+Enter (^[[13;2u) in pane output, got:\n%s", pane)
 	}
 
-	keys, err := runSock("list-keys", "-T", "root")
-	if err != nil {
-		t.Fatalf("list-keys failed: %v (%s)", err, keys)
+	// User-facing behavior 2: mouse wheel scroll in copy-mode actually scrolls.
+	for _, table := range []string{"copy-mode", "copy-mode-vi"} {
+		keys, err := runSock("list-keys", "-T", table)
+		if err != nil {
+			t.Fatalf("list-keys -T %s failed: %v (%s)", table, err, keys)
+		}
+		if !strings.Contains(keys, "scroll-up") || !strings.Contains(keys, "scroll-down") {
+			t.Fatalf("expected scroll-up/scroll-down wheel bindings in %s:\n%s", table, keys)
+		}
 	}
-	if !strings.Contains(keys, "S-Enter") {
-		t.Fatalf("expected root S-Enter binding in list-keys:\n%s", keys)
+
+	rootKeys, err := runSock("list-keys", "-T", "root")
+	if err != nil {
+		t.Fatalf("list-keys -T root failed: %v (%s)", err, rootKeys)
+	}
+	if !strings.Contains(rootKeys, "S-Enter") {
+		t.Fatalf("expected root S-Enter binding in list-keys:\n%s", rootKeys)
+	}
+
+	if err := tmux.Kill(target); err != nil {
+		t.Fatalf("tmux.Kill failed: %v", err)
 	}
 }

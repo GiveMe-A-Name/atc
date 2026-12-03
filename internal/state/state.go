@@ -16,12 +16,13 @@ import (
 )
 
 const (
-	StateIdle    = "idle"    // dim warm gray: idle / newly created / read
-	StateWorking = "working" // soft blue + spinner: actively running a turn
-	StateReady   = "ready"   // sage green: turn finished & unread (gated by sweep)
-	StateAsk     = "ask"     // amber: needs human decision/answer
-	StatePerm    = "perm"    // warm violet: needs quick permission approval
-	StateErr     = "err"     // coral red: actual failure (network/API/upstream/crash)
+	StateIdle       = "idle"        // dim warm gray: idle / newly created / read
+	StateWorking    = "working"     // soft blue + spinner: actively running a turn
+	StateReadyQuiet = "ready_quiet" // quiet dim green hairline: finished during active sweep countdown
+	StateReady      = "ready"       // lifted sage green: sweep-due unread completion
+	StateAsk        = "ask"         // amber: needs human decision/answer
+	StatePerm       = "perm"        // warm violet: needs quick permission approval
+	StateErr        = "err"         // coral red: actual failure (network/API/upstream/crash)
 
 	// Legacy aliases kept for backwards compatibility with older session files.
 	StateRun = StateWorking
@@ -33,6 +34,7 @@ type Session struct {
 	Sector            string     `json:"sector"`
 	Agent             string     `json:"agent"`
 	Title             string     `json:"title"`
+	TitleLocked       bool       `json:"title_locked,omitempty"`
 	RawState          string     `json:"raw_state"`
 	Reason            string     `json:"reason,omitempty"`
 	TmuxTarget        string     `json:"tmux_target"`
@@ -44,11 +46,13 @@ type Session struct {
 	PendingToolAt     *time.Time `json:"pending_tool_at,omitempty"`
 }
 
-// EffectiveState returns the truthful real-time state for display:
-// - err (coral red), perm (warm violet), ask (amber), and ready (sage green) surface immediately.
+// EffectiveState applies two-stage readiness with the automatic sweep cadence:
+// - err (coral red), perm (warm violet), and ask (amber) surface immediately.
+// - ready finished during the active sweep countdown displays as ready_quiet
+//   (honestly stopped with a dim green hairline, no spinner, no background lift).
+// - once sweep opens (lastSweepAt >= completed_at), ready lifts into highlighted sage green.
 // - working stays soft steel-blue; idle stays dim warm gray.
-// - sweep runs as a calm top-bar cadence reminder rather than disguising finished agents as working.
-func (s Session) EffectiveState(_ time.Time) string {
+func (s Session) EffectiveState(lastSweepAt time.Time) string {
 	switch s.RawState {
 	case StateErr, StatePerm, StateAsk:
 		return s.RawState
@@ -56,15 +60,15 @@ func (s Session) EffectiveState(_ time.Time) string {
 		if s.SeenAfterComplete {
 			return StateIdle
 		}
+		if s.CompletedAt != nil && s.CompletedAt.After(lastSweepAt) {
+			return StateReadyQuiet
+		}
 		return StateReady
 	case StateWorking:
 		return StateWorking
 	case "run":
-		// Legacy "run" placeholder created before idle existed.
-		if s.Title == "" || s.Title == "new" {
-			return StateIdle
-		}
-		return StateWorking
+		// Legacy "run" value from pre-6-state session files; live hooks always write "working".
+		return StateIdle
 	default:
 		return StateIdle
 	}

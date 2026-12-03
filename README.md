@@ -7,12 +7,12 @@ An attention-first, borderless TUI for supervising parallel CLI coding agents (`
 - **6-State Borderless Warm Charcoal Aesthetic**:
   - `idle`: dim warm gray (`│`) — newly opened or already read
   - `working`: soft steel-blue (`▎`) + subtle spinner (`⠋`) — actively running a turn
-  - `ready`: sage green (`▎`) + faint green tint (`✓ agent · ready`) — unread completion (surfaces immediately, automatically returns to `idle` once inspected)
-  - `confirm` (amber `▌`), `perm` (warm violet `▌`), `err` (coral red `▌`) — real-time alerts
-  - `sweep`: quiet top-bar cadence countdown for batched review without disguising finished agents as working
+  - `ready` (two-stage): finishes quietly with a dim green hairline (`│ ✓ agent`, no spinner, no background) during the `sweep` countdown, then batch-lifts into highlighted sage green (`▌ ✓ agent · ready` + faint green surface) when `sweep` opens; returns to `idle` once inspected
+  - `confirm` (amber `▌`), `perm` (warm violet `▌`), `err` (coral red `▌`) — real-time alerts bypassing `sweep`
 - **Fixed Spatial Memory**: Workspaces keep the exact order declared in `~/.config/atc/config.toml` (manage via `atc add` / `atc rm` or `N` / `X` inside the TUI); tasks never jump positions on state changes.
 - **Per-Agent Proxy Isolation**: Configure independent proxies per agent via `atc proxy <claude|codex|agy> <url|direct|clear>` with automatic `NO_PROXY=localhost,127.0.0.1,::1` protection.
 - **Pure Vim Navigation**: `h/j/k/l` move, `Tab`/`Shift+Tab` switch sectors, `Enter` attaches to the native agent terminal, `Ctrl-\` detaches back to the map, `N`/`X` add/remove sectors.
+- **Safe Agent Close**: `x` opens a confirmation dialog before stopping the agent process and removing its session. Cancel is selected by default; use `Tab` / `h` / `l` to select and `Enter` to accept, `y` to confirm directly, or `n` / `Esc` to cancel.
 - **Zero-Form Spawn & Hook Auto-Naming**: Press `n` + single key (`c`/`x`/`a`) to jump directly into the agent; hooks update status and derive a short task title from the first prompt.
 
 ## Quick Start

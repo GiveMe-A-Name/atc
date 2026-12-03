@@ -29,7 +29,7 @@ type Config struct {
 func DefaultAgents() map[string]string {
 	return map[string]string{
 		"claude": "claude",
-		"codex":  "codex",
+		"codex":  "codex --no-daemon",
 		"agy":    "agy",
 	}
 }

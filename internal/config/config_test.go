@@ -1,9 +1,11 @@
-package config
+package config_test
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/qixuan/atc/internal/config"
 )
 
 func TestAddAndRemoveSector(t *testing.T) {
@@ -18,11 +20,11 @@ func TestAddAndRemoveSector(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := Save(cfgPath, Config{SweepMinutes: 20, DetachKey: `C-\`, DefaultAgent: "claude", Agents: DefaultAgents()}); err != nil {
+	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DetachKey: `C-\`, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
 		t.Fatal(err)
 	}
 
-	cfg, sec, err := AddSector(cfgPath, dirA, "")
+	cfg, sec, err := config.AddSector(cfgPath, dirA, "")
 	if err != nil {
 		t.Fatalf("AddSector A: %v", err)
 	}
@@ -30,7 +32,7 @@ func TestAddAndRemoveSector(t *testing.T) {
 		t.Fatalf("unexpected sector A: %+v", sec)
 	}
 
-	cfg, sec, err = AddSector(cfgPath, dirB, "custom-b")
+	cfg, sec, err = config.AddSector(cfgPath, dirB, "custom-b")
 	if err != nil {
 		t.Fatalf("AddSector B: %v", err)
 	}
@@ -39,16 +41,16 @@ func TestAddAndRemoveSector(t *testing.T) {
 	}
 
 	// Duplicate path should fail
-	if _, _, err := AddSector(cfgPath, dirA, "dup"); err == nil {
+	if _, _, err := config.AddSector(cfgPath, dirA, "dup"); err == nil {
 		t.Fatalf("expected error on duplicate path")
 	}
 
 	// Non-existent path should fail
-	if _, _, err := AddSector(cfgPath, filepath.Join(tmp, "missing"), ""); err == nil {
+	if _, _, err := config.AddSector(cfgPath, filepath.Join(tmp, "missing"), ""); err == nil {
 		t.Fatalf("expected error on missing path")
 	}
 
-	cfg, err = RemoveSector(cfgPath, "proj-a")
+	cfg, err = config.RemoveSector(cfgPath, "proj-a")
 	if err != nil {
 		t.Fatalf("RemoveSector: %v", err)
 	}
@@ -64,15 +66,15 @@ func TestPerAgentProxyResolutionAndPersistence(t *testing.T) {
 
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.toml")
-	if err := Save(cfgPath, Config{SweepMinutes: 20, DetachKey: `C-\`, DefaultAgent: "claude", Agents: DefaultAgents()}); err != nil {
+	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DetachKey: `C-\`, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Set agy to custom proxy, claude to direct (force unset)
-	if _, err := SetAgentProxy(cfgPath, "agy", "http://127.0.0.1:7890"); err != nil {
+	if _, err := config.SetAgentProxy(cfgPath, "agy", "http://127.0.0.1:7890"); err != nil {
 		t.Fatalf("SetAgentProxy agy: %v", err)
 	}
-	cfg, err := SetAgentProxy(cfgPath, "claude", "direct")
+	cfg, err := config.SetAgentProxy(cfgPath, "claude", "direct")
 	if err != nil {
 		t.Fatalf("SetAgentProxy claude: %v", err)
 	}

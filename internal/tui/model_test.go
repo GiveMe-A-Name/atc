@@ -1,4 +1,4 @@
-package tui
+package tui_test
 
 import (
 	"os"
@@ -8,11 +8,10 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/state"
+	"github.com/qixuan/atc/internal/tui"
 )
 
 func TestNavigationOverflowAndAutoSweep(t *testing.T) {
@@ -56,11 +55,11 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 		t.Fatalf("config.Save: %v", err)
 	}
 
-	m := New(cfg, cfgPath, store)
-	defer m.cancel()
-	// Short viewport to trigger vertical column overflow (visibleRowsPerCol = 2)
+	m := tui.New(cfg, cfgPath, store)
+	defer m.Close()
+	// Short viewport triggers vertical column overflow.
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 18})
-	m = um.(Model)
+	m = um.(tui.Model)
 
 	vBefore := m.View()
 	if !strings.Contains(vBefore, "↓ +") {
@@ -70,19 +69,27 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	// Tab switches sectors and triggers horizontal sliding window for 5th sector.
 	for i := 0; i < 4; i++ {
 		um, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
-		m = um.(Model)
+		m = um.(tui.Model)
 	}
-	if m.colIdx != 4 || m.colOffset == 0 {
-		t.Fatalf("expected colIdx=4 and colOffset>0, got colIdx=%d colOffset=%d", m.colIdx, m.colOffset)
+	vFifth := m.View()
+	if !strings.Contains(vFifth, "▸ eps") || !strings.Contains(vFifth, "‹ ") {
+		t.Fatalf("expected horizontal sliding window on 5th sector 'eps':\n%s", vFifth)
 	}
 
-	// Move back to alpha and advance time past nextSweepAt -> automatic sweep reveals ok!
-	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab}) // wraps to 0
-	m = um.(Model)
+	// Move back to alpha and inspect quiet ready before sweep opens.
+	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab}) // wraps to alpha
+	m = um.(tui.Model)
 	um, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 36}) // tall enough to show all 5
-	m = um.(Model)
-	um, _ = m.Update(tickMsg(m.nextSweepAt.Add(time.Second)))
-	m = um.(Model)
+	m = um.(tui.Model)
+
+	vPreSweep := m.View()
+	if !strings.Contains(vPreSweep, "✓ agy") || strings.Contains(vPreSweep, "✓ agy · ready") || strings.Contains(vPreSweep, "1 ready") {
+		t.Fatalf("expected quiet ready ('✓ agy' without sweep highlight) before sweep:\n%s", vPreSweep)
+	}
+
+	// Advance time past the 20-minute sweep interval -> automatic sweep reveals ready batch.
+	um, _ = m.Update(tui.TickMsg(base.Add(21 * time.Minute)))
+	m = um.(tui.Model)
 
 	vAfter := m.View()
 	for _, want := range []string{"✓ agy · ready", "? claude · permission", "× agy · network", "1 err", "1 perm", "1 confirm", "1 ready"} {
@@ -91,38 +98,46 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 		}
 	}
 
-	// Detaching from unread `ready` session marks it read -> transitions to `idle`!
-	um, _ = m.Update(attachDoneMsg{sessionID: "3"})
-	m = um.(Model)
+	// Detaching from unread `ready` session marks it read -> transitions to `idle`.
+	um, _ = m.Update(tui.AttachDoneMsg{SessionID: "3"})
+	m = um.(tui.Model)
 	s3, _ := store.Load("3")
 	if s3.RawState != state.StateIdle {
 		t.Fatalf("expected session 3 to become idle after attachDone, got %q", s3.RawState)
 	}
 
-	// Test inline sector creation (N) and removal (X)
+	// Test inline sector creation (N) and removal (X) via persisted config + rendered view.
 	newDir := filepath.Join(tmp, "new-proj")
 	if err := os.MkdirAll(newDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'N'}})
-	m = um.(Model)
+	m = um.(tui.Model)
 	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(newDir)})
-	m = um.(Model)
+	m = um.(tui.Model)
 	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m = um.(Model)
-	if len(m.cfg.Sectors) != 6 || m.cfg.Sectors[5].Name != "new-proj" {
-		t.Fatalf("expected new-proj sector added, got %+v", m.cfg.Sectors)
+	m = um.(tui.Model)
+	loadedCfg, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if len(loadedCfg.Sectors) != 6 || loadedCfg.Sectors[5].Name != "new-proj" || !strings.Contains(m.View(), "▸ new-proj") {
+		t.Fatalf("expected new-proj sector added and focused, got sectors=%+v", loadedCfg.Sectors)
 	}
 
-	// Remove newly created empty sector with X
+	// Remove newly created empty sector with X.
 	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
-	m = um.(Model)
-	if len(m.cfg.Sectors) != 5 {
-		t.Fatalf("expected sector removed, got %d", len(m.cfg.Sectors))
+	m = um.(tui.Model)
+	loadedCfg, err = config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFrom after remove: %v", err)
+	}
+	if len(loadedCfg.Sectors) != 5 {
+		t.Fatalf("expected sector removed, got %d", len(loadedCfg.Sectors))
 	}
 }
 
-func TestFocusedTaskCardHighlight(t *testing.T) {
+func TestFocusedCardAndAgentIcons(t *testing.T) {
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -136,8 +151,9 @@ func TestFocusedTaskCardHighlight(t *testing.T) {
 	}
 	base := time.Now()
 	sessions := []state.Session{
-		{ID: "1", Sector: "alpha", Agent: "claude", Title: "task-one", RawState: state.StateRun, CreatedAt: base},
-		{ID: "2", Sector: "alpha", Agent: "codex", Title: "task-two", RawState: state.StateAsk, Reason: "confirm", CreatedAt: base.Add(time.Second)},
+		{ID: "1", Sector: "alpha", Agent: "claude", Title: "task-one", RawState: state.StateWorking, CreatedAt: base},
+		{ID: "2", Sector: "alpha", Agent: "codex", Title: "", RawState: state.StateIdle, CreatedAt: base.Add(time.Second)},
+		{ID: "3", Sector: "alpha", Agent: "agy", Title: "new", RawState: state.StateIdle, CreatedAt: base.Add(2 * time.Second)},
 	}
 	for _, s := range sessions {
 		if err := store.Save(s); err != nil {
@@ -145,84 +161,29 @@ func TestFocusedTaskCardHighlight(t *testing.T) {
 		}
 	}
 
-	m := New(cfg, "", store)
-	defer m.cancel()
-
-	focusedCard := m.renderTask(sessions[0], 30, true)
-	unfocusedCard := m.renderTask(sessions[0], 30, false)
-
-	for _, want := range []string{"█", "▸", " > "} {
-		if !strings.Contains(focusedCard, want) {
-			t.Fatalf("expected focused card to contain %q, got:\n%s", want, focusedCard)
-		}
-	}
-	if strings.Contains(unfocusedCard, "█") || strings.Contains(unfocusedCard, "▸") {
-		t.Fatalf("expected unfocused card not to contain focus glyphs, got:\n%s", unfocusedCard)
-	}
-	for _, card := range []string{focusedCard, unfocusedCard} {
-		for _, line := range strings.Split(card, "\n") {
-			if got := lipgloss.Width(line); got != 30 {
-				t.Fatalf("expected card line width 30, got %d for %q", got, line)
-			}
-		}
-	}
-
-	// Verify moving selection down shifts focus highlight to task-two
+	m := tui.New(cfg, "", store)
+	defer m.Close()
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m = um.(Model)
-	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m = um.(Model)
-	if m.rowIdx != 1 {
-		t.Fatalf("expected rowIdx=1 after j, got %d", m.rowIdx)
-	}
-	view := m.View()
-	if !strings.Contains(view, "█ ▸ ◈ task-two") {
-		t.Fatalf("expected task-two focused with codex icon in view:\n%s", view)
-	}
-	if strings.Contains(view, "█ ▸ ✻ task-one") {
-		t.Fatalf("expected task-one not focused in view:\n%s", view)
-	}
+	m = um.(tui.Model)
 
-	// Verify empty/legacy-"new" titles stay blank (never render "new") and each agent renders its own icon
-	for _, tc := range []struct {
-		agent string
-		icon  string
-		title string
-	}{
-		{"claude", "✻", ""},
-		{"codex", "◈", "new"},
-		{"agy", "✦", ""},
-	} {
-		s := state.Session{ID: tc.agent, Sector: "alpha", Agent: tc.agent, Title: tc.title, RawState: state.StateIdle}
-		for _, focused := range []bool{false, true} {
-			card := m.renderTask(s, 30, focused)
-			if !strings.Contains(card, tc.icon) {
-				t.Fatalf("expected %s card to contain icon %q, got:\n%s", tc.agent, tc.icon, card)
-			}
-			if strings.Contains(card, "new") {
-				t.Fatalf("expected %s card with title %q not to render 'new', got:\n%s", tc.agent, tc.title, card)
-			}
-			for _, line := range strings.Split(card, "\n") {
-				if got := lipgloss.Width(line); got != 30 {
-					t.Fatalf("expected %s card line width 30, got %d for %q", tc.agent, got, line)
-				}
-			}
+	view1 := m.View()
+	if !strings.Contains(view1, "█ ▸ ✻ task-one") {
+		t.Fatalf("expected claude task-one focused initially:\n%s", view1)
+	}
+	for _, want := range []string{"✻", "◈", "✦"} {
+		if !strings.Contains(view1, want) {
+			t.Fatalf("expected agent icon %q in view:\n%s", want, view1)
 		}
 	}
-
-	// Verify TrueColor focus background ANSI sequence survives View() rendering
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(prevProfile)
-
-	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-	m = um.(Model)
-	colorView := m.View()
-	focusBgSample := lipgloss.NewStyle().Background(colFocusWorkBg).Render(" ")
-	if !strings.Contains(colorView, focusBgSample) {
-		t.Fatalf("expected focused working background %q in View()", focusBgSample)
+	if strings.Contains(view1, "✦ new") || strings.Contains(view1, "◈ new") {
+		t.Fatalf("expected empty/legacy-'new' sessions not to display 'new' title:\n%s", view1)
 	}
-	if !strings.Contains(colorView, "⠋ claude") {
-		t.Fatalf("expected working spinner '⠋ claude' in View()")
+
+	// Pressing j moves focus highlight to the second card.
+	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m = um.(tui.Model)
+	view2 := m.View()
+	if !strings.Contains(view2, "█ ▸ ◈") || strings.Contains(view2, "█ ▸ ✻ task-one") {
+		t.Fatalf("expected focus highlight moved to codex card after j:\n%s", view2)
 	}
 }

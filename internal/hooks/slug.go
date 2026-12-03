@@ -14,9 +14,9 @@ var stopWords = map[string]bool{
 	"our": true, "just": true, "now": true, "need": true, "make": true,
 }
 
-// SlugFromPrompt turns an initial user prompt (English or Chinese/mixed) into a compact,
+// slugFromPrompt turns an initial user prompt (English or Chinese/mixed) into a compact,
 // readable task title (<=22 display columns) without blocking on an LLM call.
-func SlugFromPrompt(prompt string) string {
+func slugFromPrompt(prompt string) string {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return ""

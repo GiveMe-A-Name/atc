@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -28,22 +30,24 @@ const (
 	colDimmer     = lipgloss.Color("#48423F")
 	colClock      = lipgloss.Color("#6B625E")
 
-	colIdleBar   = lipgloss.Color("#322D2B")
-	colWorkBar   = lipgloss.Color("#5C97C9")
-	colWorkTitle = lipgloss.Color("#D6D0CA")
-	colWorkMeta  = lipgloss.Color("#6897BF")
-	colReadyBar  = lipgloss.Color("#5B9E77")
-	colReadyMeta = lipgloss.Color("#6FA888")
-	colReadyBg   = lipgloss.Color("#141E18")
-	colAskBar    = lipgloss.Color("#E5A43B")
-	colAskMeta   = lipgloss.Color("#C9953E")
-	colAskBg     = lipgloss.Color("#1C1610")
-	colPermBar   = lipgloss.Color("#B78BFA")
-	colPermMet   = lipgloss.Color("#9D7AD6")
-	colPermBg    = lipgloss.Color("#1B1622")
-	colErrBar    = lipgloss.Color("#E05A5A")
-	colErrMeta   = lipgloss.Color("#C46262")
-	colErrBg     = lipgloss.Color("#221414")
+	colIdleBar        = lipgloss.Color("#322D2B")
+	colWorkBar        = lipgloss.Color("#5C97C9")
+	colWorkTitle      = lipgloss.Color("#D6D0CA")
+	colWorkMeta       = lipgloss.Color("#6897BF")
+	colReadyQuietBar  = lipgloss.Color("#365944")
+	colReadyQuietMeta = lipgloss.Color("#4B6B58")
+	colReadyBar       = lipgloss.Color("#63C48A")
+	colReadyMeta      = lipgloss.Color("#73BD90")
+	colReadyBg        = lipgloss.Color("#16251D")
+	colAskBar         = lipgloss.Color("#E5A43B")
+	colAskMeta        = lipgloss.Color("#C9953E")
+	colAskBg          = lipgloss.Color("#1C1610")
+	colPermBar        = lipgloss.Color("#B78BFA")
+	colPermMet        = lipgloss.Color("#9D7AD6")
+	colPermBg         = lipgloss.Color("#1B1622")
+	colErrBar         = lipgloss.Color("#E05A5A")
+	colErrMeta        = lipgloss.Color("#C46262")
+	colErrBg          = lipgloss.Color("#221414")
 
 	colFocusRunBar = lipgloss.Color("#F0E6DC")
 	colFocusMeta   = lipgloss.Color("#B5ACA4")
@@ -68,14 +72,16 @@ const (
 	modeNormal mode = iota
 	modeSpawn
 	modeAddSector
+	modeConfirmClose
 )
 
-type tickMsg time.Time
+type TickMsg time.Time
 type reconcileMsg struct{}
-type sessionsChangedMsg struct{}
-type attachDoneMsg struct {
-	sessionID string
-	err       error
+type syncTitlesMsg struct{}
+type SessionsChangedMsg struct{}
+type AttachDoneMsg struct {
+	SessionID string
+	Err       error
 }
 
 type Model struct {
@@ -105,6 +111,10 @@ type Model struct {
 	sectorInput string
 	lastAgent   string
 	statusMsg   string
+
+	// Pin the close target so background refreshes cannot change what is confirmed.
+	closeTarget  state.Session
+	closeConfirm bool
 
 	watchCh <-chan struct{}
 	cancel  context.CancelFunc
@@ -136,17 +146,31 @@ func New(cfg config.Config, cfgPath string, store *state.Store) Model {
 	return m
 }
 
+// Close stops background watchers owned by the TUI model.
+func (m Model) Close() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+}
+
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		tickCmd(),
+		syncTitlesCmd(),
 		reconcileCmd(),
 		waitWatchCmd(m.watchCh),
 	)
 }
 
+func syncTitlesCmd() tea.Cmd {
+	return func() tea.Msg {
+		return syncTitlesMsg{}
+	}
+}
+
 func tickCmd() tea.Cmd {
 	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg {
-		return tickMsg(t)
+		return TickMsg(t)
 	})
 }
 
@@ -165,7 +189,7 @@ func waitWatchCmd(ch <-chan struct{}) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return sessionsChangedMsg{}
+		return SessionsChangedMsg{}
 	}
 }
 
@@ -295,7 +319,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureVisible()
 		return m, nil
 
-	case tickMsg:
+	case TickMsg:
 		now := time.Time(msg)
 		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
 		if !now.Before(m.nextSweepAt) {
@@ -305,24 +329,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tickCmd()
 
+	case syncTitlesMsg:
+		m.syncAllPaneTitles()
+		return m, nil
+
 	case reconcileMsg:
 		m.reconcileTmux()
 		return m, reconcileCmd()
 
-	case sessionsChangedMsg:
+	case SessionsChangedMsg:
 		m.reloadSessions()
 		return m, waitWatchCmd(m.watchCh)
 
-	case attachDoneMsg:
-		if msg.err != nil {
-			m.statusMsg = msg.err.Error()
+	case AttachDoneMsg:
+		if msg.Err != nil {
+			m.statusMsg = msg.Err.Error()
 		}
 		// Returning from an agent terminal means the user has seen any finished output:
 		// transition unread `ready` -> `idle` deterministically.
-		if msg.sessionID != "" {
-			if cur, err := m.store.Load(msg.sessionID); err == nil {
+		if msg.SessionID != "" {
+			if cur, err := m.store.Load(msg.SessionID); err == nil {
 				if cur.RawState == state.StateReady || cur.RawState == "ok" {
-					_, _ = m.store.Update(msg.sessionID, func(s *state.Session) {
+					_, _ = m.store.Update(msg.SessionID, func(s *state.Session) {
 						s.RawState = state.StateIdle
 						s.Reason = ""
 						s.CompletedAt = nil
@@ -330,11 +358,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					})
 				}
 			}
+			m.syncPaneTitle(msg.SessionID)
 		}
 		// Keep cursor right where it was (spatial stability) and refresh state.
 		m.reloadSessions()
-		if msg.sessionID != "" {
-			m.focusByID(msg.sessionID)
+		if msg.SessionID != "" {
+			m.focusByID(msg.SessionID)
 		}
 		return m, nil
 
@@ -345,6 +374,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleSpawnKey(msg)
 		case modeAddSector:
 			return m.handleAddSectorKey(msg)
+		case modeConfirmClose:
+			return m.handleConfirmCloseKey(msg)
 		default:
 			return m.handleNormalKey(msg)
 		}
@@ -441,9 +472,9 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "x":
 		if s, ok := m.focusedSession(); ok {
-			_ = tmux.Kill(s.TmuxTarget)
-			_ = m.store.Delete(s.ID)
-			m.reloadSessions()
+			m.mode = modeConfirmClose
+			m.closeTarget = s
+			m.closeConfirm = false
 		}
 		return m, nil
 
@@ -454,6 +485,52 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.attachSession(s)
 	}
+	return m, nil
+}
+
+func (m Model) handleConfirmCloseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "tab", "shift+tab", "h", "l", "left", "right":
+		m.closeConfirm = !m.closeConfirm
+		return m, nil
+	case "y", "Y":
+		m.closeConfirm = true
+	case "esc", "n", "N", "q", "ctrl+c":
+		m.closeConfirm = false
+	case "enter":
+		// Enter accepts the selected button; Cancel is selected initially.
+	default:
+		return m, nil
+	}
+
+	s, confirmed := m.closeTarget, m.closeConfirm
+	m.mode = modeNormal
+	m.closeTarget = state.Session{}
+	m.closeConfirm = false
+	if !confirmed || s.ID == "" {
+		return m, nil
+	}
+
+	// A session may have exited while the dialog was open. Never close the
+	// next session that moved into its position after a background refresh.
+	if _, err := m.store.Load(s.ID); err != nil {
+		m.reloadSessions()
+		if !os.IsNotExist(err) {
+			m.statusMsg = err.Error()
+		}
+		return m, nil
+	}
+	if s.TmuxTarget != "" {
+		if err := tmux.Kill(s.TmuxTarget); err != nil {
+			m.statusMsg = err.Error()
+			return m, nil
+		}
+	}
+	if err := m.store.Delete(s.ID); err != nil {
+		m.statusMsg = err.Error()
+		return m, nil
+	}
+	m.reloadSessions()
 	return m, nil
 }
 
@@ -565,7 +642,7 @@ func (m Model) attachSession(s state.Session) (tea.Model, tea.Cmd) {
 	cmd := tmux.AttachCmd(s.TmuxTarget, m.cfg.DetachKey)
 	id := s.ID
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
-		return attachDoneMsg{sessionID: id, err: err}
+		return AttachDoneMsg{SessionID: id, Err: err}
 	})
 }
 
@@ -574,6 +651,7 @@ func (m *Model) reconcileTmux() {
 	if err != nil {
 		return
 	}
+	host, _ := os.Hostname()
 	changed := false
 	for _, s := range m.sessions {
 		p, exists := panes[s.TmuxTarget]
@@ -597,6 +675,17 @@ func (m *Model) reconcileTmux() {
 			}
 			continue
 		}
+		// Sync agent-generated terminal title (e.g. Codex/Claude session summary) unless manually locked.
+		if !s.TitleLocked {
+			if paneTitle := extractAgentPaneTitle(p.Title, s.Agent, s.Sector, s.Cwd, host); paneTitle != "" && paneTitle != s.Title {
+				_, _ = m.store.Update(s.ID, func(cur *state.Session) {
+					if !cur.TitleLocked {
+						cur.Title = paneTitle
+					}
+				})
+				changed = true
+			}
+		}
 		// Lightweight tail inspection for live upstream/network errors and agy permission prompts.
 		if s.RawState == state.StateWorking || s.RawState == state.StateIdle || s.RawState == "run" {
 			if tail, err := tmux.CaptureTail(s.TmuxTarget, 8); err == nil {
@@ -619,6 +708,138 @@ func (m *Model) reconcileTmux() {
 	if changed {
 		m.reloadSessions()
 	}
+}
+
+func (m *Model) syncAllPaneTitles() {
+	panes, err := tmux.ListPanes()
+	if err != nil || len(panes) == 0 {
+		return
+	}
+	host, _ := os.Hostname()
+	changed := false
+	for _, s := range m.sessions {
+		if s.TitleLocked || s.TmuxTarget == "" {
+			continue
+		}
+		p, exists := panes[s.TmuxTarget]
+		if !exists || p.Dead {
+			continue
+		}
+		if paneTitle := extractAgentPaneTitle(p.Title, s.Agent, s.Sector, s.Cwd, host); paneTitle != "" && paneTitle != s.Title {
+			_, _ = m.store.Update(s.ID, func(cur *state.Session) {
+				if !cur.TitleLocked {
+					cur.Title = paneTitle
+				}
+			})
+			changed = true
+		}
+	}
+	if changed {
+		m.reloadSessions()
+	}
+}
+
+func (m *Model) syncPaneTitle(sessionID string) {
+	cur, err := m.store.Load(sessionID)
+	if err != nil || cur.TitleLocked || cur.TmuxTarget == "" {
+		return
+	}
+	panes, err := tmux.ListPanes()
+	if err != nil {
+		return
+	}
+	p, exists := panes[cur.TmuxTarget]
+	if !exists || p.Dead {
+		return
+	}
+	host, _ := os.Hostname()
+	if paneTitle := extractAgentPaneTitle(p.Title, cur.Agent, cur.Sector, cur.Cwd, host); paneTitle != "" && paneTitle != cur.Title {
+		_, _ = m.store.Update(cur.ID, func(s *state.Session) {
+			if !s.TitleLocked {
+				s.Title = paneTitle
+			}
+		})
+	}
+}
+
+// extractAgentPaneTitle cleans a tmux pane title emitted by agent CLIs (e.g. Codex's
+// "Respond to greeting | atc" or Claude Code's "✳ Fix auth bug") and filters out
+// meaningless defaults like hostnames, directory/sector names, and bare shell/agent names.
+func extractAgentPaneTitle(paneTitle, agent, sector, cwd, hostname string) string {
+	t := strings.TrimSpace(paneTitle)
+	if t == "" {
+		return ""
+	}
+
+	// Strip leading spinner/status glyphs emitted by Claude Code or other TUIs.
+	t = strings.TrimLeftFunc(t, func(r rune) bool {
+		if r >= 0x2800 && r <= 0x28FF { // Braille spinner characters
+			return true
+		}
+		switch r {
+		case ' ', '\t', '✳', '✻', '✽', '✦', '◈', '•', '·', '▸', '›', '●', '○':
+			return true
+		}
+		return false
+	})
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return ""
+	}
+
+	baseDir := ""
+	if strings.TrimSpace(cwd) != "" {
+		baseDir = filepath.Base(strings.TrimRight(cwd, "/"))
+	}
+
+	// Strip trailing " | <sector/dir/agent>" suffix used by Codex CLI.
+	if idx := strings.LastIndex(t, " | "); idx > 0 {
+		suffix := strings.TrimSpace(t[idx+3:])
+		if matchesAnyFold(suffix, sector, baseDir, agent) {
+			t = strings.TrimSpace(t[:idx])
+		}
+	}
+	if t == "" {
+		return ""
+	}
+
+	host := strings.TrimSpace(hostname)
+	shortHost := host
+	if dot := strings.IndexByte(shortHost, '.'); dot > 0 {
+		shortHost = shortHost[:dot]
+	}
+
+	if matchesAnyFold(t,
+		host,
+		shortHost,
+		sector,
+		baseDir,
+		cwd,
+		agent,
+		"claude", "claude code", "codex", "openai codex", "agy", "antigravity",
+		"zsh", "bash", "fish", "sh", "-zsh", "-bash", "tmux",
+	) {
+		return ""
+	}
+
+	if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~/") {
+		return ""
+	}
+	if shortHost != "" && strings.Contains(strings.ToLower(t), "@"+strings.ToLower(shortHost)) {
+		return ""
+	}
+
+	return t
+}
+
+func matchesAnyFold(val string, candidates ...string) bool {
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c != "" && strings.EqualFold(val, c) {
+			return true
+		}
+	}
+	return false
 }
 
 func detectUpstreamError(tail string) string {
@@ -680,6 +901,10 @@ func (m Model) View() string {
 		bodyH = 6
 	}
 	body := m.renderColumns(innerW, bodyH)
+	if m.mode == modeConfirmClose {
+		body = lipgloss.Place(innerW, bodyH, lipgloss.Center, lipgloss.Center,
+			m.renderCloseDialog(innerW), lipgloss.WithWhitespaceBackground(colCanvas))
+	}
 	bottomBar := m.renderBottomBar(innerW)
 
 	content := lipgloss.JoinVertical(
@@ -913,8 +1138,20 @@ func (m Model) renderTask(s state.Session, colW int, focused bool) string {
 			bg = colFocusWorkBg
 			metaColor = colWorkBar
 		}
+	case state.StateReadyQuiet:
+		barChar = "│"
+		barColor = colReadyQuietBar
+		titleColor = colTitleNorm
+		metaColor = colReadyQuietMeta
+		cueColor = colReadyBar
+		subText = "✓ " + s.Agent
+		if focused {
+			bg = colFocusReadyBg
+			barColor = colReadyBar
+			metaColor = colReadyMeta
+		}
 	case state.StateReady:
-		barChar = "▎"
+		barChar = "▌"
 		barColor = colReadyBar
 		titleColor = colTitleHi
 		metaColor = colReadyMeta
@@ -1063,7 +1300,40 @@ func agentIcon(agent string) (string, lipgloss.Color) {
 	}
 }
 
+func (m Model) renderCloseDialog(innerW int) string {
+	contentW := innerW - 8 // Border and horizontal padding.
+	if contentW > 44 {
+		contentW = 44
+	}
+	base := lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas)
+	row := base.Width(contentW).Align(lipgloss.Center)
+	heading := row.Foreground(colTitleHi).Bold(true).Render("Close agent?")
+	// Use stable identifiers, not task titles or workspace names that may be localized.
+	details := row.Foreground(colDim).Render(truncateWidth(
+		fmt.Sprintf("%s · %s", m.closeTarget.Agent, m.closeTarget.ID), contentW))
+	warning := row.Render("The agent process will stop.\nIts session will be removed.")
+	button := func(label string, selected bool, color lipgloss.Color) string {
+		style := base.Width(12).Align(lipgloss.Center).Foreground(colDim)
+		if selected {
+			style = style.Foreground(color).Bold(true)
+		}
+		return style.Render("[ " + label + " ]")
+	}
+	buttons := row.Render(button("Cancel", !m.closeConfirm, colTitleHi) + base.Render("    ") +
+		button("Close", m.closeConfirm, colErrBar))
+	blank := row.Render("")
+	content := lipgloss.JoinVertical(lipgloss.Left, heading, details, blank, warning, blank, buttons)
+	return base.Width(contentW+6).Padding(1, 3).
+		Border(lipgloss.RoundedBorder()).BorderForeground(colHairActive).BorderBackground(colCanvas).
+		Render(content)
+}
+
 func (m Model) renderBottomBar(innerW int) string {
+	if m.mode == modeConfirmClose {
+		prompt := "Tab/h/l select · Enter accept · y close · Esc/n cancel"
+		return lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).
+			Width(innerW).Align(lipgloss.Center).Render(prompt)
+	}
 	if m.mode == modeSpawn {
 		sec := m.cfg.Sectors[m.colIdx].Name
 		prompt := lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render(fmt.Sprintf("new in %s:  ", sec)) +

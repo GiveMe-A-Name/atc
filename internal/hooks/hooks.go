@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/qixuan/atc/internal/state"
+	"github.com/qixuan/atc/internal/tmux"
 )
 
 // Result contains the optional stdout response required by certain agent hook contracts
@@ -34,6 +35,9 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		sessionID = strings.TrimSpace(os.Getenv("ATC_SESSION_ID"))
 	}
 	if sessionID == "" {
+		sessionID = tmux.ResolveSessionIDFromPID(os.Getppid())
+	}
+	if sessionID == "" {
 		return res, nil
 	}
 
@@ -49,12 +53,14 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 	}
 
 	_, err := store.Update(sessionID, func(s *state.Session) {
-		// Extract auto-title whenever title is still placeholder "new" (or empty).
-		if title := extractTitle(payload); title != "" && (s.Title == "" || s.Title == "new") {
-			s.Title = title
-		} else if prompt := extractPrompt(payload); prompt != "" && (s.Title == "" || s.Title == "new") {
-			if slug := SlugFromPrompt(prompt); slug != "" {
-				s.Title = slug
+		// Extract auto-title whenever title is not manually locked and still empty (or legacy "new").
+		if !s.TitleLocked && (s.Title == "" || s.Title == "new") {
+			if title := extractTitle(payload); title != "" {
+				s.Title = title
+			} else if prompt := extractPrompt(payload); prompt != "" {
+				if slug := slugFromPrompt(prompt); slug != "" {
+					s.Title = slug
+				}
 			}
 		}
 
@@ -300,6 +306,7 @@ func Rename(store *state.Store, sessionID, title string) error {
 	}
 	_, err := store.Update(sessionID, func(s *state.Session) {
 		s.Title = strings.TrimSpace(title)
+		s.TitleLocked = s.Title != ""
 	})
 	return err
 }

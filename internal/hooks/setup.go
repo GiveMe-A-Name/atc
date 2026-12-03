@@ -47,10 +47,10 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 		matcher string
 		cmd     string
 	}{
-		{"UserPromptSubmit", "", fmt.Sprintf("%q hook claude UserPromptSubmit", atcBin)},
-		{"PermissionRequest", "", fmt.Sprintf("%q hook claude PermissionRequest", atcBin)},
-		{"Notification", "permission_prompt|idle_prompt|elicitation_dialog", fmt.Sprintf("%q hook claude Notification", atcBin)},
-		{"Stop", "", fmt.Sprintf("%q hook claude Stop", atcBin)},
+		{"UserPromptSubmit", "", fmt.Sprintf("%s hook claude UserPromptSubmit", quoteBin(atcBin))},
+		{"PermissionRequest", "", fmt.Sprintf("%s hook claude PermissionRequest", quoteBin(atcBin))},
+		{"Notification", "permission_prompt|idle_prompt|elicitation_dialog", fmt.Sprintf("%s hook claude Notification", quoteBin(atcBin))},
+		{"Stop", "", fmt.Sprintf("%s hook claude Stop", quoteBin(atcBin))},
 	}
 
 	changed := false
@@ -86,10 +86,10 @@ func setupCodex(path, atcBin string, dryRun bool) SetupReport {
 		matcher string
 		cmd     string
 	}{
-		{"UserPromptSubmit", "", fmt.Sprintf("%q hook codex UserPromptSubmit", atcBin)},
-		{"PermissionRequest", "", fmt.Sprintf("%q hook codex PermissionRequest", atcBin)},
-		{"PostToolUse", "", fmt.Sprintf("%q hook codex PostToolUse", atcBin)},
-		{"Stop", "", fmt.Sprintf("%q hook codex Stop", atcBin)},
+		{"UserPromptSubmit", "", fmt.Sprintf("%s hook codex UserPromptSubmit", quoteBin(atcBin))},
+		{"PermissionRequest", "", fmt.Sprintf("%s hook codex PermissionRequest", quoteBin(atcBin))},
+		{"PostToolUse", "", fmt.Sprintf("%s hook codex PostToolUse", quoteBin(atcBin))},
+		{"Stop", "", fmt.Sprintf("%s hook codex Stop", quoteBin(atcBin))},
 	}
 
 	changed := false
@@ -180,12 +180,34 @@ func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 	return rep
 }
 
+func quoteBin(p string) string {
+	if strings.ContainsAny(p, " \t'\"&|;()$<>`\\*?[]#~") {
+		return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+	}
+	return p
+}
+
+func makeGroupedEntry(matcher, cmd string) map[string]any {
+	entry := map[string]any{
+		"hooks": []any{
+			map[string]any{"type": "command", "command": cmd, "timeout": 5},
+		},
+	}
+	if matcher != "" {
+		entry["matcher"] = matcher
+	}
+	return entry
+}
+
 func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, cmd string) bool {
 	var list []any
 	if existing, ok := hooksMap[eventName].([]any); ok {
 		list = existing
 	}
-	// Check if an ATC hook entry already exists for this event.
+	desiredHandler := map[string]any{"type": "command", "command": cmd, "timeout": 5}
+	desiredHandlerJSON, _ := json.Marshal(desiredHandler)
+
+	// Check if an ATC hook handler already exists for this event, preserving any sibling handlers.
 	for i, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -195,33 +217,34 @@ func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, cmd string) 
 		if !ok {
 			continue
 		}
-		for _, h := range inner {
+		for j, h := range inner {
 			hm, ok := h.(map[string]any)
 			if !ok {
 				continue
 			}
 			if existingCmd, ok := hm["command"].(string); ok && strings.Contains(existingCmd, " hook ") && strings.Contains(existingCmd, eventName) {
-				if existingCmd == cmd && fmt.Sprint(m["matcher"]) == matcher {
+				existingHandlerJSON, _ := json.Marshal(hm)
+				existingMatcher, hasMatcher := m["matcher"]
+				matcherMatches := (!hasMatcher && matcher == "") || (hasMatcher && fmt.Sprint(existingMatcher) == matcher)
+				if string(existingHandlerJSON) == string(desiredHandlerJSON) && matcherMatches {
 					return false
 				}
-				// Update existing ATC entry in place.
-				list[i] = map[string]any{
-					"matcher": matcher,
-					"hooks": []any{
-						map[string]any{"type": "command", "command": cmd},
-					},
+				inner[j] = desiredHandler
+				m["hooks"] = inner
+				if len(inner) == 1 {
+					if matcher == "" {
+						delete(m, "matcher")
+					} else {
+						m["matcher"] = matcher
+					}
 				}
+				list[i] = m
 				hooksMap[eventName] = list
 				return true
 			}
 		}
 	}
-	list = append(list, map[string]any{
-		"matcher": matcher,
-		"hooks": []any{
-			map[string]any{"type": "command", "command": cmd},
-		},
-	})
+	list = append(list, makeGroupedEntry(matcher, cmd))
 	hooksMap[eventName] = list
 	return true
 }
