@@ -1,4 +1,5 @@
 /atc
+/dist/
 *.test
 *.tmp
 .DS_Store
