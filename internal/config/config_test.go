@@ -20,7 +20,7 @@ func TestAddAndRemoveSector(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DetachKey: `C-\`, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
+	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +66,7 @@ func TestPerAgentProxyResolutionAndPersistence(t *testing.T) {
 
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.toml")
-	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DetachKey: `C-\`, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
+	if err := config.Save(cfgPath, config.Config{SweepMinutes: 20, DefaultAgent: "claude", Agents: config.DefaultAgents()}); err != nil {
 		t.Fatal(err)
 	}
 

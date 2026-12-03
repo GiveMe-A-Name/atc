@@ -37,7 +37,6 @@ type Session struct {
 	TitleLocked       bool       `json:"title_locked,omitempty"`
 	RawState          string     `json:"raw_state"`
 	Reason            string     `json:"reason,omitempty"`
-	TmuxTarget        string     `json:"tmux_target"`
 	Cwd               string     `json:"cwd"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`

@@ -1,6 +1,6 @@
 # ATC — Agent Traffic Control
 
-An attention-first, borderless TUI for supervising parallel CLI coding agents (`claude`, `codex`, `agy`) across fixed workspaces via an isolated `tmux -L atc` server.
+An attention-first, borderless TUI for supervising parallel CLI coding agents (`claude`, `codex`, `agy`) across fixed workspaces in persistent zmx sessions.
 
 ## Design Principles
 
@@ -16,6 +16,10 @@ An attention-first, borderless TUI for supervising parallel CLI coding agents (`
 - **Zero-Form Spawn & Hook Auto-Naming**: Press `n` + single key (`c`/`x`/`a`) to jump directly into the agent; hooks update status and derive a short task title from the first prompt.
 
 ## Quick Start
+
+Install [zmx 1.0.2](https://zmx.sh/getting-started) on your PATH. On macOS, use `brew install neurosnap/tap/zmx` or the official prebuilt binary.
+
+ATC starts one named `atc-<id>` session per agent in the current terminal. Detaching or quitting the board leaves the agent running. Reopen ATC and press Enter to resume. Session records and the private zmx socket directory live under `$XDG_STATE_HOME/atc/zmx-sessions` (default `~/.local/state/atc/zmx-sessions`). For state paths that exceed the Unix socket limit, ATC keeps sockets in a private, per-user directory under `/tmp` keyed by the state path. Hooks supply card titles, which you can override with `atc rename`.
 
 ```bash
 go build -o atc ./cmd/atc

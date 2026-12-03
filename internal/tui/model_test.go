@@ -21,7 +21,6 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	}
 	cfg := config.Config{
 		SweepMinutes: 20,
-		DetachKey:    `C-\`,
 		DefaultAgent: "claude",
 		Agents:       config.DefaultAgents(),
 		Sectors: []config.Sector{
@@ -144,7 +143,6 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	}
 	cfg := config.Config{
 		SweepMinutes: 20,
-		DetachKey:    `C-\`,
 		DefaultAgent: "claude",
 		Agents:       config.DefaultAgents(),
 		Sectors:      []config.Sector{{Name: "alpha", Path: "/tmp/a"}},

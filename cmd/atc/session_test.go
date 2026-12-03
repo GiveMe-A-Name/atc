@@ -1,0 +1,192 @@
+package main_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+// Exercise the normal CLI and the terminal handoff, including input after
+// reattachment. A small interactive program stands in for the AI CLI.
+func TestZmxTerminalRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("zmx"); err != nil {
+		t.Skip("requires zmx")
+	}
+	// macOS has a 104-byte limit for Unix socket paths.
+	root, err := os.MkdirTemp("/tmp", "atc-pty-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	stateRoot := filepath.Join(root, strings.Repeat("long-state-", 9))
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("SHELL", "/bin/sh")
+	conf := filepath.Join(root, "atc")
+	if err := os.Mkdir(conf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "test project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("[agents]\nclaude='./agent'\n[agent_env.claude]\nROUNDTRIP='value with spaces'\n[[sectors]]\nname='pty-workspace'\npath=%q\n", project)
+	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const agent = `#!/bin/sh
+echo "$$" >> starts
+printf %s "$ZMX_DIR" > socket-dir
+# Model a CLI that sanitizes hook environments. Its PID still belongs to the PTY.
+echo '{"prompt":"Test hook ownership"}' | env -u ATC_SESSION_ID -u ZMX_SESSION atc hook claude UserPromptSubmit
+printf 'AGENT-ONLINE:%s\n' "$ROUNDTRIP"
+while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
+`
+	if err := os.WriteFile(filepath.Join(project, "agent"), []byte(agent), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin", "atc")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	// Establish ownership before spawning a daemon; cleanup also runs if startup fails.
+	digest := sha256.Sum256([]byte(filepath.Join(stateRoot, "atc", "zmx-sessions")))
+	expectedDir := fmt.Sprintf("/tmp/atc-zmx-%d-%x", os.Getuid(), digest[:12])
+	if _, err := os.Lstat(expectedDir); !os.IsNotExist(err) {
+		t.Fatalf("expected unused test namespace at %s (%v)", expectedDir, err)
+	}
+	defer func() {
+		if _, err := os.Lstat(expectedDir); os.IsNotExist(err) {
+			return
+		}
+		cleanupCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+		defer done()
+		kill := exec.CommandContext(cleanupCtx, "zmx", "kill", "atc-*")
+		kill.Env = append(os.Environ(), "ZMX_DIR="+expectedDir, "ZMX_SESSION_PREFIX=")
+		_ = kill.Run()
+		os.RemoveAll(expectedDir)
+	}()
+
+	cmd := exec.CommandContext(ctx, bin)
+	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 35, Cols: 140})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { tty.Close(); cancel(); cmd.Wait() }()
+	chunks := make(chan string, 16)
+	go func() {
+		defer close(chunks)
+		var b [4096]byte
+		for {
+			n, err := tty.Read(b[:])
+			if n > 0 {
+				select {
+				case chunks <- string(b[:n]):
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	var screen bytes.Buffer
+	expect := func(want string) {
+		t.Helper()
+		for !strings.Contains(screen.String(), want) {
+			select {
+			case chunk, ok := <-chunks:
+				if !ok {
+					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
+				}
+				screen.WriteString(chunk)
+			case <-ctx.Done():
+				t.Fatalf("waiting for %q: %s", want, screen.String())
+			}
+		}
+		screen.Reset()
+	}
+	key := func(keys string) {
+		t.Helper()
+		if _, err := tty.WriteString(keys); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect("pty-workspace")
+	key("n")
+	expect("claude")
+	key("c")
+	expect("AGENT-ONLINE:value with spaces")
+	started, err := os.ReadFile(filepath.Join(project, "starts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(project, "socket-dir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	socketDir := string(raw)
+	if socketDir != expectedDir {
+		t.Fatalf("unexpected socket directory %q", socketDir)
+	}
+	// Two unresponsive siblings exhaust a global zmx list's probe budget.
+	// They must not prevent reattaching to or closing this healthy session.
+	var listeners []net.Listener
+	for _, name := range []string{"atc-unresponsive-a", "atc-unresponsive-b"} {
+		l, err := net.Listen("unix", filepath.Join(socketDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		listeners = append(listeners, l)
+	}
+	key("\x1c")
+	expect("test-hook-ownership")
+	key("\r")
+	expect("AGENT-ONLINE:value with spaces")
+	key("hello\r")
+	expect("AGENT-REPLY:hello:" + strings.TrimSpace(string(started)))
+	key("\x1c")
+	expect("test-hook-ownership")
+	key("x")
+	expect("Close agent?")
+	key("y")
+	// A confirmed close removes both the record and its live session.
+	records := filepath.Join(stateRoot, "atc", "zmx-sessions", "*.json")
+	for {
+		files, err := filepath.Glob(records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) == 0 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("session still tracked after close")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, l := range listeners {
+		l.Close()
+	}
+	probe := exec.CommandContext(ctx, "zmx", "list", "--short")
+	probe.Env = append(os.Environ(), "ZMX_DIR="+socketDir, "ZMX_SESSION_PREFIX=")
+	if out, err := probe.Output(); err != nil || len(out) != 0 {
+		t.Fatalf("zmx sessions after close: %s (%v)", out, err)
+	}
+	key("q")
+}

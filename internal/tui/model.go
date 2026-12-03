@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -14,7 +14,7 @@ import (
 
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/state"
-	"github.com/qixuan/atc/internal/tmux"
+	"github.com/qixuan/atc/internal/zmx"
 )
 
 // OpenCode Warm Charcoal palette
@@ -77,7 +77,6 @@ const (
 
 type TickMsg time.Time
 type reconcileMsg struct{}
-type syncTitlesMsg struct{}
 type SessionsChangedMsg struct{}
 type AttachDoneMsg struct {
 	SessionID string
@@ -156,16 +155,9 @@ func (m Model) Close() {
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		tickCmd(),
-		syncTitlesCmd(),
 		reconcileCmd(),
 		waitWatchCmd(m.watchCh),
 	)
-}
-
-func syncTitlesCmd() tea.Cmd {
-	return func() tea.Msg {
-		return syncTitlesMsg{}
-	}
 }
 
 func tickCmd() tea.Cmd {
@@ -329,12 +321,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tickCmd()
 
-	case syncTitlesMsg:
-		m.syncAllPaneTitles()
-		return m, nil
-
 	case reconcileMsg:
-		m.reconcileTmux()
+		m.reconcileSessions()
 		return m, reconcileCmd()
 
 	case SessionsChangedMsg:
@@ -347,7 +335,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Returning from an agent terminal means the user has seen any finished output:
 		// transition unread `ready` -> `idle` deterministically.
-		if msg.SessionID != "" {
+		if msg.Err == nil && msg.SessionID != "" {
 			if cur, err := m.store.Load(msg.SessionID); err == nil {
 				if cur.RawState == state.StateReady || cur.RawState == "ok" {
 					_, _ = m.store.Update(msg.SessionID, func(s *state.Session) {
@@ -358,7 +346,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					})
 				}
 			}
-			m.syncPaneTitle(msg.SessionID)
 		}
 		// Keep cursor right where it was (spatial stability) and refresh state.
 		m.reloadSessions()
@@ -483,7 +470,12 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		return m.attachSession(s)
+		cmd, err := zmx.Attach(s.ID)
+		if err != nil {
+			m.statusMsg = err.Error()
+			return m, nil
+		}
+		return m.attach(s.ID, cmd)
 	}
 	return m, nil
 }
@@ -520,11 +512,9 @@ func (m Model) handleConfirmCloseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if s.TmuxTarget != "" {
-		if err := tmux.Kill(s.TmuxTarget); err != nil {
-			m.statusMsg = err.Error()
-			return m, nil
-		}
+	if err := zmx.Kill(s.ID); err != nil {
+		m.statusMsg = err.Error()
+		return m, nil
 	}
 	if err := m.store.Delete(s.ID); err != nil {
 		m.statusMsg = err.Error()
@@ -612,22 +602,21 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	id := state.NewID()
 	agentCmd := m.cfg.AgentCommand(agent)
 	setEnv, unsetEnv := m.cfg.ResolveAgentEnv(agent)
-	target, err := tmux.Spawn(id, sec.Name, agent, agentCmd, sec.Path, m.cfg.DetachKey, setEnv, unsetEnv)
+	cmd, err := zmx.Start(id, sec.Name, agent, agentCmd, sec.Path, setEnv, unsetEnv)
 	if err != nil {
 		m.statusMsg = err.Error()
 		return m, nil
 	}
 	now := time.Now()
 	sess := state.Session{
-		ID:         id,
-		Sector:     sec.Name,
-		Agent:      agent,
-		Title:      "",
-		RawState:   state.StateIdle,
-		TmuxTarget: target,
-		Cwd:        sec.Path,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		ID:        id,
+		Sector:    sec.Name,
+		Agent:     agent,
+		Title:     "",
+		RawState:  state.StateIdle,
+		Cwd:       sec.Path,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	if err := m.store.Save(sess); err != nil {
 		m.statusMsg = err.Error()
@@ -635,60 +624,41 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.reloadSessions()
 	m.focusByID(id)
-	return m.attachSession(sess)
+	return m.attach(id, cmd)
 }
 
-func (m Model) attachSession(s state.Session) (tea.Model, tea.Cmd) {
-	cmd := tmux.AttachCmd(s.TmuxTarget, m.cfg.DetachKey)
-	id := s.ID
+func (m Model) attach(id string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return AttachDoneMsg{SessionID: id, Err: err}
 	})
 }
 
-func (m *Model) reconcileTmux() {
-	panes, err := tmux.ListPanes()
+func (m *Model) reconcileSessions() {
+	sessions, err := zmx.List()
 	if err != nil {
 		return
 	}
-	host, _ := os.Hostname()
+
 	changed := false
 	for _, s := range m.sessions {
-		p, exists := panes[s.TmuxTarget]
+		pid, exists := sessions[s.ID]
 		if !exists {
-			// Session was cleanly exited and removed outside ATC.
-			_ = m.store.Delete(s.ID)
-			changed = true
-			continue
-		}
-		if p.Dead {
-			if p.DeadStatus != 0 && s.RawState != state.StateErr {
-				_, _ = m.store.Update(s.ID, func(cur *state.Session) {
-					cur.RawState = state.StateErr
-					cur.Reason = fmt.Sprintf("exit %d", p.DeadStatus)
-				})
-				changed = true
-			} else if p.DeadStatus == 0 {
-				_ = tmux.Kill(s.TmuxTarget)
-				_ = m.store.Delete(s.ID)
+			// Another board can observe the record just before zmx starts.
+			if time.Since(s.CreatedAt) > 5*time.Second {
+				if err := m.store.Delete(s.ID); err != nil {
+					m.statusMsg = err.Error()
+					continue
+				}
 				changed = true
 			}
 			continue
 		}
-		// Sync agent-generated terminal title (e.g. Codex/Claude session summary) unless manually locked.
-		if !s.TitleLocked {
-			if paneTitle := extractAgentPaneTitle(p.Title, s.Agent, s.Sector, s.Cwd, host); paneTitle != "" && paneTitle != s.Title {
-				_, _ = m.store.Update(s.ID, func(cur *state.Session) {
-					if !cur.TitleLocked {
-						cur.Title = paneTitle
-					}
-				})
-				changed = true
-			}
+		if pid == 0 {
+			continue
 		}
 		// Lightweight tail inspection for live upstream/network errors and agy permission prompts.
 		if s.RawState == state.StateWorking || s.RawState == state.StateIdle || s.RawState == "run" {
-			if tail, err := tmux.CaptureTail(s.TmuxTarget, 8); err == nil {
+			if tail, err := zmx.CaptureTail(s.ID); err == nil {
 				if errReason := detectUpstreamError(tail); errReason != "" {
 					_, _ = m.store.Update(s.ID, func(cur *state.Session) {
 						cur.RawState = state.StateErr
@@ -708,138 +678,6 @@ func (m *Model) reconcileTmux() {
 	if changed {
 		m.reloadSessions()
 	}
-}
-
-func (m *Model) syncAllPaneTitles() {
-	panes, err := tmux.ListPanes()
-	if err != nil || len(panes) == 0 {
-		return
-	}
-	host, _ := os.Hostname()
-	changed := false
-	for _, s := range m.sessions {
-		if s.TitleLocked || s.TmuxTarget == "" {
-			continue
-		}
-		p, exists := panes[s.TmuxTarget]
-		if !exists || p.Dead {
-			continue
-		}
-		if paneTitle := extractAgentPaneTitle(p.Title, s.Agent, s.Sector, s.Cwd, host); paneTitle != "" && paneTitle != s.Title {
-			_, _ = m.store.Update(s.ID, func(cur *state.Session) {
-				if !cur.TitleLocked {
-					cur.Title = paneTitle
-				}
-			})
-			changed = true
-		}
-	}
-	if changed {
-		m.reloadSessions()
-	}
-}
-
-func (m *Model) syncPaneTitle(sessionID string) {
-	cur, err := m.store.Load(sessionID)
-	if err != nil || cur.TitleLocked || cur.TmuxTarget == "" {
-		return
-	}
-	panes, err := tmux.ListPanes()
-	if err != nil {
-		return
-	}
-	p, exists := panes[cur.TmuxTarget]
-	if !exists || p.Dead {
-		return
-	}
-	host, _ := os.Hostname()
-	if paneTitle := extractAgentPaneTitle(p.Title, cur.Agent, cur.Sector, cur.Cwd, host); paneTitle != "" && paneTitle != cur.Title {
-		_, _ = m.store.Update(cur.ID, func(s *state.Session) {
-			if !s.TitleLocked {
-				s.Title = paneTitle
-			}
-		})
-	}
-}
-
-// extractAgentPaneTitle cleans a tmux pane title emitted by agent CLIs (e.g. Codex's
-// "Respond to greeting | atc" or Claude Code's "✳ Fix auth bug") and filters out
-// meaningless defaults like hostnames, directory/sector names, and bare shell/agent names.
-func extractAgentPaneTitle(paneTitle, agent, sector, cwd, hostname string) string {
-	t := strings.TrimSpace(paneTitle)
-	if t == "" {
-		return ""
-	}
-
-	// Strip leading spinner/status glyphs emitted by Claude Code or other TUIs.
-	t = strings.TrimLeftFunc(t, func(r rune) bool {
-		if r >= 0x2800 && r <= 0x28FF { // Braille spinner characters
-			return true
-		}
-		switch r {
-		case ' ', '\t', '✳', '✻', '✽', '✦', '◈', '•', '·', '▸', '›', '●', '○':
-			return true
-		}
-		return false
-	})
-	t = strings.TrimSpace(t)
-	if t == "" {
-		return ""
-	}
-
-	baseDir := ""
-	if strings.TrimSpace(cwd) != "" {
-		baseDir = filepath.Base(strings.TrimRight(cwd, "/"))
-	}
-
-	// Strip trailing " | <sector/dir/agent>" suffix used by Codex CLI.
-	if idx := strings.LastIndex(t, " | "); idx > 0 {
-		suffix := strings.TrimSpace(t[idx+3:])
-		if matchesAnyFold(suffix, sector, baseDir, agent) {
-			t = strings.TrimSpace(t[:idx])
-		}
-	}
-	if t == "" {
-		return ""
-	}
-
-	host := strings.TrimSpace(hostname)
-	shortHost := host
-	if dot := strings.IndexByte(shortHost, '.'); dot > 0 {
-		shortHost = shortHost[:dot]
-	}
-
-	if matchesAnyFold(t,
-		host,
-		shortHost,
-		sector,
-		baseDir,
-		cwd,
-		agent,
-		"claude", "claude code", "codex", "openai codex", "agy", "antigravity",
-		"zsh", "bash", "fish", "sh", "-zsh", "-bash", "tmux",
-	) {
-		return ""
-	}
-
-	if strings.HasPrefix(t, "/") || strings.HasPrefix(t, "~/") {
-		return ""
-	}
-	if shortHost != "" && strings.Contains(strings.ToLower(t), "@"+strings.ToLower(shortHost)) {
-		return ""
-	}
-
-	return t
-}
-
-func matchesAnyFold(val string, candidates ...string) bool {
-	for _, c := range candidates {
-		c = strings.TrimSpace(c)
-		if c != "" && strings.EqualFold(val, c) {
-			return true
-		}
-	}
-	return false
 }
 
 func detectUpstreamError(tail string) string {

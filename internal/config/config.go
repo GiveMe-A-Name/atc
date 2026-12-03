@@ -17,7 +17,6 @@ type Sector struct {
 
 type Config struct {
 	SweepMinutes int                          `toml:"sweep_minutes"`
-	DetachKey    string                       `toml:"detach_key"`
 	DefaultAgent string                       `toml:"default_agent"`
 	Proxy        string                       `toml:"proxy,omitempty"`
 	Agents       map[string]string            `toml:"agents"`
@@ -44,10 +43,10 @@ func ConfigPath() string {
 
 func StateDir() string {
 	if xdg := os.Getenv("XDG_STATE_HOME"); xdg != "" {
-		return filepath.Join(xdg, "atc", "sessions")
+		return filepath.Join(xdg, "atc", "zmx-sessions")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "atc", "sessions")
+	return filepath.Join(home, ".local", "state", "atc", "zmx-sessions")
 }
 
 func ExpandPath(p string) string {
@@ -86,7 +85,6 @@ func DefaultConfig() Config {
 
 	return Config{
 		SweepMinutes: 20,
-		DetachKey:    `C-\`,
 		DefaultAgent: "claude",
 		Agents:       DefaultAgents(),
 		Sectors:      sectors,
@@ -118,9 +116,7 @@ func (c Config) normalize() Config {
 	if c.SweepMinutes <= 0 {
 		c.SweepMinutes = 20
 	}
-	if strings.TrimSpace(c.DetachKey) == "" {
-		c.DetachKey = `C-\`
-	}
+
 	if strings.TrimSpace(c.DefaultAgent) == "" {
 		c.DefaultAgent = "claude"
 	}
@@ -160,11 +156,12 @@ var proxyEnvKeys = []string{
 //  2. Global `proxy` in config.toml
 //  3. Per-agent `agent_proxy.<agent>` (explicit "" forces direct / unsets proxies)
 //  4. Per-agent `agent_env.<agent>` custom key-values
+//
 // When any proxy is active, localhost/127.0.0.1 is ensured in NO_PROXY so local servers stay unaffected.
 func (c Config) ResolveAgentEnv(agent string) (set map[string]string, unset []string) {
 	set = make(map[string]string)
 
-	// 1. Inherit parent shell proxy env vars so isolated tmux server doesn't lose them.
+	// 1. Inherit parent shell proxy env vars for the agent session.
 	for _, k := range append(proxyEnvKeys, "NO_PROXY", "no_proxy") {
 		if v := os.Getenv(k); v != "" {
 			set[k] = v
@@ -268,7 +265,6 @@ func Save(path string, cfg Config) error {
 	b.WriteString("# ATC (Agent Traffic Control) configuration\n")
 	b.WriteString("# Sectors keep the exact fixed order listed below.\n\n")
 	fmt.Fprintf(&b, "sweep_minutes = %d\n", cfg.SweepMinutes)
-	fmt.Fprintf(&b, "detach_key = '%s'\n", cfg.DetachKey)
 	fmt.Fprintf(&b, "default_agent = %q\n", cfg.DefaultAgent)
 	if strings.TrimSpace(cfg.Proxy) != "" {
 		fmt.Fprintf(&b, "proxy = %q\n", cfg.Proxy)

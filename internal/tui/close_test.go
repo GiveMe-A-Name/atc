@@ -16,18 +16,18 @@ import (
 
 func newCloseTestModel(t *testing.T) (tui.Model, *state.Store, string) {
 	t.Helper()
-	// Stub tmux so these tests cannot terminate any real agent sessions.
+	// Stub zmx so these tests cannot terminate any real agent sessions.
 	binDir := t.TempDir()
-	logPath := filepath.Join(binDir, "tmux.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ATC_TEST_TMUX_LOG\"\n" +
-		"if [ \"$ATC_TEST_TMUX_FAIL\" = 1 ]; then\n" +
+	logPath := filepath.Join(binDir, "zmx.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ATC_TEST_ZMX_LOG\"\n" +
+		"if [ \"$ATC_TEST_ZMX_FAIL\" = 1 ]; then\n" +
 		"  printf '%s\\n' 'permission denied' >&2\n  exit 1\nfi\n"
-	if err := os.WriteFile(filepath.Join(binDir, "tmux"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "zmx"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	t.Setenv("ATC_TEST_TMUX_LOG", logPath)
-	t.Setenv("ATC_TEST_TMUX_FAIL", "")
+	t.Setenv("ATC_TEST_ZMX_LOG", logPath)
+	t.Setenv("ATC_TEST_ZMX_FAIL", "")
 
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
@@ -37,7 +37,7 @@ func newCloseTestModel(t *testing.T) (tui.Model, *state.Store, string) {
 	for i, id := range []string{"first", "second"} {
 		if err := store.Save(state.Session{
 			ID: id, Sector: "alpha", Agent: "codex", Title: "task-" + id,
-			TmuxTarget: "atc-" + id, RawState: state.StateWorking,
+			RawState:  state.StateWorking,
 			CreatedAt: base.Add(time.Duration(i) * time.Second),
 		}); err != nil {
 			t.Fatal(err)
@@ -74,7 +74,7 @@ func closeTestKey(m tui.Model, key string) (tui.Model, tea.Cmd) {
 func assertNoCloseCommand(t *testing.T, logPath string) {
 	t.Helper()
 	if data, err := os.ReadFile(logPath); !os.IsNotExist(err) {
-		t.Fatalf("expected no tmux invocation, got %q (error: %v)", data, err)
+		t.Fatalf("expected no zmx invocation, got %q (error: %v)", data, err)
 	}
 }
 
@@ -160,7 +160,7 @@ func TestCloseAgentConfirmation(t *testing.T) {
 				t.Fatalf("unrelated session removed: %v", err)
 			}
 			data, err := os.ReadFile(logPath)
-			if err != nil || string(data) != "-L atc kill-session -t atc-first\n" {
+			if err != nil || string(data) != "kill atc-first\n" {
 				t.Fatalf("expected exactly one kill of the confirmed target, got %q (error: %v)", data, err)
 			}
 			if !strings.Contains(view, "█ ▸ ◈ task-second") || strings.Contains(view, "task-first") {
@@ -189,8 +189,8 @@ func TestCloseAgentPinsTargetAcrossRefresh(t *testing.T) {
 		t.Fatalf("background refresh caused the wrong session to be deleted: %v", err)
 	}
 	data, err := os.ReadFile(logPath)
-	if err != nil || string(data) != "-L atc kill-session -t atc-first\n" {
-		t.Fatalf("expected the original tmux target, got %q (error: %v)", data, err)
+	if err != nil || string(data) != "kill atc-first\n" {
+		t.Fatalf("expected the original zmx target, got %q (error: %v)", data, err)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestCloseAgentKillFailurePreservesSession(t *testing.T) {
 	m, store, _ := newCloseTestModel(t)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	m = updated.(tui.Model)
-	t.Setenv("ATC_TEST_TMUX_FAIL", "1")
+	t.Setenv("ATC_TEST_ZMX_FAIL", "1")
 	m, _ = closeTestKey(m, "x")
 	m, _ = closeTestKey(m, "y")
 	if !strings.Contains(m.View(), "permission denied") {

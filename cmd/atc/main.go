@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,8 +13,8 @@ import (
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/hooks"
 	"github.com/qixuan/atc/internal/state"
-	"github.com/qixuan/atc/internal/tmux"
 	"github.com/qixuan/atc/internal/tui"
+	"github.com/qixuan/atc/internal/zmx"
 )
 
 func main() {
@@ -76,7 +77,7 @@ func main() {
 }
 
 func runTUI() error {
-	if err := tmux.CheckInstalled(); err != nil {
+	if err := zmx.CheckInstalled(); err != nil {
 		return err
 	}
 	cfg, cfgPath, err := config.EnsureAndLoad()
@@ -159,6 +160,13 @@ func runList() error {
 	sessions, err := store.LoadAll()
 	if err != nil {
 		return err
+	}
+	if len(sessions) > 0 {
+		live, err := zmx.List()
+		if err != nil {
+			return err
+		}
+		sessions = slices.DeleteFunc(sessions, func(s state.Session) bool { _, ok := live[s.ID]; return !ok })
 	}
 	if len(sessions) == 0 {
 		fmt.Println("no active ATC sessions")

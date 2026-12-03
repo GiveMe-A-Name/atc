@@ -10,8 +10,8 @@ import (
 )
 
 func TestHandleLifecycleAndAutoTitle(t *testing.T) {
-	// Isolate from any live ATC tmux session running on the developer machine.
-	t.Setenv("ATC_TMUX_SOCKET", "atc-test-none")
+	// Isolate from any live ATC zmx session running on the developer machine.
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("ATC_SESSION_ID", "")
 
 	store, err := state.NewStore(t.TempDir())

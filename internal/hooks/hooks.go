@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/qixuan/atc/internal/state"
-	"github.com/qixuan/atc/internal/tmux"
+	"github.com/qixuan/atc/internal/zmx"
 )
 
 // Result contains the optional stdout response required by certain agent hook contracts
@@ -35,7 +35,7 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		sessionID = strings.TrimSpace(os.Getenv("ATC_SESSION_ID"))
 	}
 	if sessionID == "" {
-		sessionID = tmux.ResolveSessionIDFromPID(os.Getppid())
+		sessionID = zmx.ResolveSessionIDFromPID(os.Getppid())
 	}
 	if sessionID == "" {
 		return res, nil
@@ -103,6 +103,9 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	case "err", "error":
 		s.RawState = state.StateErr
 		s.Reason = classifyErrorReason(firstString(payload, "error", "message", "reason"))
+		if code, ok := payload["exit_code"].(float64); ok && code > 0 {
+			s.Reason = fmt.Sprintf("exit %.0f", code)
+		}
 		s.PendingToolAt = nil
 		return
 	case "perm", "permission", "permissionrequest":
