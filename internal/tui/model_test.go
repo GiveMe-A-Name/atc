@@ -29,6 +29,12 @@ func boardKey(m tui.Model, key string) (tui.Model, tea.Cmd) {
 		msg = tea.KeyMsg{Type: tea.KeyTab}
 	case "shift+tab":
 		msg = tea.KeyMsg{Type: tea.KeyShiftTab}
+	case "up":
+		msg = tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		msg = tea.KeyMsg{Type: tea.KeyDown}
+	case `ctrl+\`:
+		msg = tea.KeyMsg{Type: tea.KeyCtrlBackslash}
 	case "left":
 		msg = tea.KeyMsg{Type: tea.KeyLeft}
 	case "right":
@@ -108,7 +114,7 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 		t.Fatalf("expected beta to the right of alpha:\n%s", v)
 	}
 	m, _ = boardKey(m, "h")
-	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "enter")
 	for range 4 {
 		m, _ = boardKey(m, "j")
 	}
@@ -207,17 +213,17 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	if view := m.View(); !strings.Contains(view, "▸ alpha") || strings.Contains(view, "█ ▸") {
 		t.Fatalf("expected initial focus on map:\n%s", view)
 	}
-	for _, key := range []string{"enter", "x"} {
-		var cmd tea.Cmd
-		m, cmd = boardKey(m, key)
-		if cmd != nil || strings.Contains(m.View(), "Close agent?") {
-			t.Fatalf("map key %q acted on a card", key)
-		}
+	m, cmd := boardKey(m, "x")
+	if cmd != nil || strings.Contains(m.View(), "Close agent?") {
+		t.Fatal("x on the map acted on a card")
 	}
-	m, _ = boardKey(m, "tab")
+	m, cmd = boardKey(m, "enter")
+	if cmd != nil {
+		t.Fatal("Enter on the map started an external command")
+	}
 	view1 := m.View()
 	if !strings.Contains(view1, "█ ▸ ✻ task-one") {
-		t.Fatalf("expected claude task-one focused after Tab:\n%s", view1)
+		t.Fatalf("expected claude task-one focused after Enter:\n%s", view1)
 	}
 	for _, want := range []string{"✻", "◈", "✦"} {
 		if !strings.Contains(view1, want) {
@@ -235,13 +241,13 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	if !strings.Contains(view2, "█ ▸ ◈") || strings.Contains(view2, "█ ▸ ✻ task-one") {
 		t.Fatalf("expected focus highlight moved to codex card after j:\n%s", view2)
 	}
-	m, _ = boardKey(m, "shift+tab")
+	m, _ = boardKey(m, `ctrl+\`)
 	if !strings.Contains(m.View(), "▸ alpha") || strings.Contains(m.View(), "█ ▸") {
-		t.Fatal("Shift+Tab did not return focus to the map")
+		t.Fatal("Ctrl+backslash did not return focus to the map")
 	}
-	m, _ = boardKey(m, "tab")
-	if !strings.Contains(m.View(), "█ ▸ ◈") {
-		t.Fatal("toggling focus lost the selected card")
+	m, _ = boardKey(m, "enter")
+	if !strings.Contains(m.View(), "█ ▸ ✻ task-one") {
+		t.Fatal("re-entering the workspace did not select its first card")
 	}
 }
 
@@ -289,7 +295,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		t.Fatalf("expected docs directly above mobile after reflow to two columns:\n%s", m.View())
 	}
 	m, _ = boardKey(m, "k") // api
-	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "enter")
 	for range 7 {
 		m, _ = boardKey(m, "j")
 	}
@@ -307,5 +313,62 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 				t.Fatalf("card did not extend to the right margin:\n%s", line)
 			}
 		}
+	}
+}
+
+func TestDirectionalFocusAndTabCycling(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{}
+	for _, name := range strings.Fields("alpha beta gamma delta epsilon") {
+		cfg.Sectors = append(cfg.Sectors, config.Sector{Name: name})
+	}
+	for _, task := range []state.Session{
+		{ID: "1", Sector: "beta", Title: "first", Agent: "codex"},
+		{ID: "2", Sector: "beta", Title: "second", Agent: "codex"},
+		{ID: "3", Sector: "epsilon", Title: "last-row", Agent: "codex"},
+	} {
+		if err := store.Save(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := tui.New(cfg, "", store)
+	defer m.Close()
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(tui.Model) // four workspaces on the first row, epsilon below alpha
+	for _, step := range []struct{ key, focus string }{
+		{"enter", "▸ alpha"}, // empty workspace
+		{"shift+tab", "▸ epsilon"}, {"tab", "▸ alpha"},
+		{"l", "▸ beta"}, {"tab", "▸ gamma"}, {"down", "▸ gamma"},
+		{"shift+tab", "▸ beta"},
+		{"down", "█ ▸ ◈ first"}, // no workspace directly below beta
+		{"up", "▸ beta"}, {"j", "█ ▸ ◈ first"},
+		{"shift+tab", "█ ▸ ◈ second"}, {"tab", "█ ▸ ◈ first"},
+		{"tab", "█ ▸ ◈ second"}, {"down", "█ ▸ ◈ second"},
+		{"right", "█ ▸ ◈ second"}, {"left", "█ ▸ ◈ second"},
+		{"k", "█ ▸ ◈ first"}, {"k", "▸ beta"},
+		{"h", "▸ alpha"}, {"j", "▸ epsilon"}, {"j", "█ ▸ ◈ last-row"},
+		{"tab", "█ ▸ ◈ last-row"}, {`ctrl+\`, "▸ epsilon"},
+	} {
+		var cmd tea.Cmd
+		m, cmd = boardKey(m, step.key)
+		if cmd != nil || !strings.Contains(m.View(), step.focus) {
+			t.Fatalf("after %q expected %q without launching an agent:\n%s", step.key, step.focus, m.View())
+		}
+	}
+	m, _ = boardKey(m, "enter")
+	if err := store.Delete("3"); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ = m.Update(tui.SessionsChangedMsg{})
+	m = updated.(tui.Model)
+	if !strings.Contains(m.View(), "▸ epsilon") {
+		t.Fatal("expected map focus after the last card disappeared")
+	}
+	m, _ = boardKey(m, "tab")
+	if !strings.Contains(m.View(), "▸ alpha") {
+		t.Fatal("Tab did not cycle workspaces after the last card disappeared")
 	}
 }

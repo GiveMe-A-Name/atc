@@ -21,6 +21,11 @@ func TestShellHintVisibleInMapAndCardsFocus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Save(state.Session{
+		ID: "s1", Sector: "alpha", Agent: "claude", Title: "shell-task", RawState: state.StateIdle,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Config{
 		Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}},
 	}
@@ -32,9 +37,9 @@ func TestShellHintVisibleInMapAndCardsFocus(t *testing.T) {
 	if view := m.View(); !strings.Contains(view, "t shell") {
 		t.Fatalf("expected 't shell' hint in map focus:\n%s", view)
 	}
-	m, _ = boardKey(m, "tab")
-	if view := m.View(); !strings.Contains(view, "t shell") {
-		t.Fatalf("expected 't shell' hint in cards focus:\n%s", view)
+	m, _ = boardKey(m, "enter")
+	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ shell-task") || !strings.Contains(view, "t shell") {
+		t.Fatalf("expected the selected card and 't shell' hint:\n%s", view)
 	}
 }
 
@@ -164,7 +169,10 @@ func TestOpenShellFromMapAndCardsCreatesNoSession(t *testing.T) {
 	}
 
 	// Press 't' while focused on a card.
-	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "enter")
+	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ existing-task") {
+		t.Fatalf("expected existing-task to have focus before opening the shell:\n%s", view)
+	}
 	m, cmd = boardKey(m, "t")
 	if cmd == nil {
 		t.Fatal("expected shell exec command from cards focus")
@@ -202,7 +210,7 @@ func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
 	m = um.(tui.Model)
 
 	// Focus second card.
-	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "enter")
 	m, _ = boardKey(m, "j")
 	if !strings.Contains(m.View(), "█ ▸ ✻ task-a2") {
 		t.Fatalf("expected task-a2 focused:\n%s", m.View())

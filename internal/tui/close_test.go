@@ -46,7 +46,7 @@ func newCloseTestModel(t *testing.T) (tui.Model, *state.Store, string) {
 	cfg := config.Config{Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}}}
 	m := tui.New(cfg, "", store)
 	t.Cleanup(m.Close)
-	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "enter")
 	return m, store, logPath
 }
 
