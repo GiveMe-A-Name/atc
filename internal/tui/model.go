@@ -68,6 +68,7 @@ const (
 )
 
 var spinnerFrames = []string{"⠋", "⠙", "⠸", "⠴", "⠦", "⠇"}
+var spawnAgents = []string{"claude", "codex", "agy"}
 
 type mode int
 
@@ -119,6 +120,10 @@ type Model struct {
 	// Pin the close target so background refreshes cannot change what is confirmed.
 	closeTarget  state.Session
 	closeConfirm bool
+
+	// Pin the spawn target and selected option while the New agent dialog is open.
+	spawnTarget config.Sector
+	spawnIdx    int
 
 	watchCh <-chan struct{}
 	cancel  context.CancelFunc
@@ -397,6 +402,8 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.mode = modeSpawn
+		m.spawnTarget = m.cfg.Sectors[m.workspaceIdx]
+		m.spawnIdx = spawnAgentIndex(m.lastAgent, m.cfg.DefaultAgent)
 		return m, nil
 
 	case "ctrl+_", "ctrl+/":
@@ -561,30 +568,54 @@ func (m Model) handleAddSectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func spawnAgentIndex(lastAgent, defaultAgent string) int {
+	for _, candidate := range []string{lastAgent, defaultAgent} {
+		norm := strings.ToLower(strings.TrimSpace(candidate))
+		if idx := slices.Index(spawnAgents, norm); idx >= 0 {
+			return idx
+		}
+	}
+	return 0
+}
+
 func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	optionCount := len(spawnAgents) + 1
 	var agent string
 	switch msg.String() {
-	case "esc", "q", "ctrl+c":
-		m.mode = modeNormal
+	case "tab", "l", "right":
+		m.spawnIdx = (m.spawnIdx + 1) % optionCount
 		return m, nil
-	case "c":
-		agent = "claude"
-	case "x":
-		agent = "codex"
-	case "a":
-		agent = "agy"
+	case "shift+tab", "h", "left":
+		m.spawnIdx = (m.spawnIdx - 1 + optionCount) % optionCount
+		return m, nil
+	case "1":
+		agent = spawnAgents[0]
+	case "2":
+		agent = spawnAgents[1]
+	case "3":
+		agent = spawnAgents[2]
+	case "4", "esc", "q", "ctrl+c":
+		m.mode = modeNormal
+		m.spawnTarget = config.Sector{}
+		return m, nil
 	case "enter":
-		agent = m.lastAgent
-		if agent == "" {
-			agent = m.cfg.DefaultAgent
+		if m.spawnIdx < 0 || m.spawnIdx >= len(spawnAgents) {
+			m.mode = modeNormal
+			m.spawnTarget = config.Sector{}
+			return m, nil
 		}
+		agent = spawnAgents[m.spawnIdx]
 	default:
 		return m, nil
 	}
 
+	sec := m.spawnTarget
 	m.mode = modeNormal
+	m.spawnTarget = config.Sector{}
+	if sec.Name == "" {
+		return m, nil
+	}
 	m.lastAgent = agent
-	sec := m.cfg.Sectors[m.workspaceIdx]
 	id := state.NewID()
 	agentCmd := m.cfg.AgentCommand(agent)
 	setEnv, unsetEnv := m.cfg.ResolveAgentEnv(agent)
@@ -833,10 +864,14 @@ func (m Model) View() string {
 	bodyH := max(1, h-6)
 	sep := lipgloss.NewStyle().Foreground(colHairActive).Background(colCanvas).Render(strings.Repeat("─", w))
 	var body string
-	if m.mode == modeConfirmClose {
+	switch m.mode {
+	case modeConfirmClose:
 		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, m.renderCloseDialog(w),
 			lipgloss.WithWhitespaceBackground(colCanvas))
-	} else {
+	case modeSpawn:
+		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, m.renderSpawnDialog(w),
+			lipgloss.WithWhitespaceBackground(colCanvas))
+	default:
 		body = m.renderBoard(w, bodyH, sep)
 	}
 
@@ -1093,6 +1128,66 @@ func (m Model) renderCloseDialog(innerW int) string {
 		Render(content)
 }
 
+func (m Model) renderSpawnDialog(innerW int) string {
+	contentW := max(1, innerW-8) // Border and horizontal padding.
+	if contentW > 58 {
+		contentW = 58
+	}
+	base := lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas)
+	row := base.Width(contentW).Align(lipgloss.Center)
+	heading := row.Foreground(colTitleHi).Bold(true).Render("New agent")
+	details := row.Foreground(colDim).Render(truncateWidth("workspace · "+m.spawnTarget.Name, contentW))
+
+	agentButton := func(num int, agent string, selected bool) string {
+		glyph, iconCol := agentIcon(agent)
+		if !selected {
+			return base.Foreground(colDim).Render(fmt.Sprintf("[ %d %s %s ]", num, glyph, agent))
+		}
+		hi := base.Foreground(colTitleFocus).Bold(true)
+		return hi.Render(fmt.Sprintf("[ %d ", num)) +
+			base.Foreground(iconCol).Bold(true).Render(glyph) +
+			hi.Render(" "+agent+" ]")
+	}
+	cancelButton := func(selected bool) string {
+		style := base.Foreground(colDim)
+		if selected {
+			style = style.Foreground(colTitleHi).Bold(true)
+		}
+		return style.Render("[ 4 Cancel ]")
+	}
+
+	b1 := agentButton(1, spawnAgents[0], m.spawnIdx == 0)
+	b2 := agentButton(2, spawnAgents[1], m.spawnIdx == 1)
+	b3 := agentButton(3, spawnAgents[2], m.spawnIdx == 2)
+	b4 := cancelButton(m.spawnIdx == 3)
+	gap := base.Render("  ")
+
+	singleRow := b1 + gap + b2 + gap + b3 + gap + b4
+	var buttons string
+	switch {
+	case lipgloss.Width(singleRow) <= contentW:
+		buttons = row.Render(singleRow)
+	case lipgloss.Width(b1+gap+b2) <= contentW:
+		buttons = lipgloss.JoinVertical(lipgloss.Left,
+			row.Render(b1+gap+b2),
+			row.Render(b3+gap+b4),
+		)
+	default:
+		buttons = lipgloss.JoinVertical(lipgloss.Left,
+			row.Render(b1),
+			row.Render(b2),
+			row.Render(b3),
+			row.Render(b4),
+		)
+	}
+
+	blank := row.Render("")
+	content := lipgloss.JoinVertical(lipgloss.Left, heading, details, blank, buttons)
+	return base.Width(contentW+6).Padding(1, 3).
+		Border(lipgloss.RoundedBorder()).BorderForeground(colHairActive).BorderBackground(colCanvas).
+		Render(content)
+}
+
 func (m Model) renderBottomBar(innerW int) string {
 	if m.mode == modeConfirmClose {
 		prompt := "Tab/h/l select · Enter accept · y close · Esc/n cancel"
@@ -1100,14 +1195,9 @@ func (m Model) renderBottomBar(innerW int) string {
 			Width(innerW).Align(lipgloss.Center).Render(prompt)
 	}
 	if m.mode == modeSpawn {
-		sec := m.cfg.Sectors[m.workspaceIdx].Name
-		prompt := lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render(fmt.Sprintf("new in %s:  ", sec)) +
-			renderHint("c", "claude") +
-			renderHint("x", "codex") +
-			renderHint("a", "agy") +
-			renderHint("enter", m.lastAgent) +
-			renderHint("esc", "cancel")
-		return lipgloss.NewStyle().Background(colCanvas).Width(innerW).Render(prompt)
+		prompt := "Tab/h/l select · Enter accept · 1-4 choose · Esc cancel"
+		return lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).
+			Width(innerW).Align(lipgloss.Center).Render(truncateWidth(prompt, innerW))
 	}
 	if m.mode == modeAddSector {
 		prompt := lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render("add sector path (or name:path): ") +

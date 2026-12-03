@@ -128,8 +128,8 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	}
 	expect("pty-workspace")
 	key("n")
-	expect("claude")
-	key("c")
+	expect("New agent")
+	key("1")
 	expect("AGENT-ONLINE:value with spaces")
 	started, err := os.ReadFile(filepath.Join(project, "starts"))
 	if err != nil {
@@ -504,8 +504,8 @@ done
 
 	expect("agent-ws")
 	key("n")
-	expect("claude")
-	key("c")
+	expect("New agent")
+	key("1")
 	expect("AGENT-UP:")
 
 	pidBytes, err := os.ReadFile(filepath.Join(project, "agent.pid"))
