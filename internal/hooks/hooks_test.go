@@ -208,6 +208,36 @@ func TestLatestSubstantivePromptTitle(t *testing.T) {
 	}
 }
 
+func TestCodexGoalTurnsWithoutPromptSubmit(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(state.Session{ID: "goal", Agent: "codex", RawState: state.StateIdle}); err != nil {
+		t.Fatal(err)
+	}
+
+	const sampling = `{"kind":"sampling","thread_id":"root","session_id":"root"}`
+	for _, step := range []struct{ event, payload, want string }{
+		{"PreModelRequest", `{"kind":"foreground_compaction"}`, state.StateIdle},
+		{"PreModelRequest", sampling, state.StateWorking},
+		{"Stop", `{}`, state.StateReady},
+		{"PreModelRequest", sampling, state.StateWorking},
+		{"Stop", `{}`, state.StateReady},
+	} {
+		if _, err := hooks.Handle(store, "codex", step.event, "goal", strings.NewReader(step.payload)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Load("goal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RawState != step.want {
+			t.Fatalf("after %s %s: got %s, want %s", step.event, step.payload, got.RawState, step.want)
+		}
+	}
+}
+
 func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
 	for _, tc := range []struct {
 		name, agent, event, payload, want string
