@@ -66,9 +66,9 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	doneAt := base.Add(1 * time.Minute)
 	// Seed 5 tasks in alpha (including 1 completed within sweep window, 1 ask, 1 perm)
 	seed := []state.Session{
-		{ID: "1", Sector: "alpha", Agent: "claude", Title: "t1", RawState: state.StateRun, CreatedAt: base},
+		{ID: "1", Sector: "alpha", Agent: "claude", Title: "t1", RawState: state.StateWorking, CreatedAt: base},
 		{ID: "2", Sector: "alpha", Agent: "codex", Title: "t2", RawState: state.StateAsk, Reason: "confirm", CreatedAt: base.Add(time.Second)},
-		{ID: "3", Sector: "alpha", Agent: "agy", Title: "t3", RawState: state.StateOK, CompletedAt: &doneAt, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "3", Sector: "alpha", Agent: "agy", Title: "t3", RawState: state.StateReady, CompletedAt: &doneAt, CreatedAt: base.Add(2 * time.Second)},
 		{ID: "4", Sector: "alpha", Agent: "claude", Title: "t4", RawState: state.StatePerm, Reason: "permission", CreatedAt: base.Add(3 * time.Second)},
 		{ID: "5", Sector: "alpha", Agent: "agy", Title: "t5", RawState: state.StateErr, Reason: "network", CreatedAt: base.Add(4 * time.Second)},
 	}
@@ -197,7 +197,7 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	sessions := []state.Session{
 		{ID: "1", Sector: "alpha", Agent: "claude", Title: "task-one", RawState: state.StateWorking, CreatedAt: base},
 		{ID: "2", Sector: "alpha", Agent: "codex", Title: "", RawState: state.StateIdle, CreatedAt: base.Add(time.Second)},
-		{ID: "3", Sector: "alpha", Agent: "agy", Title: "new", RawState: state.StateIdle, CreatedAt: base.Add(2 * time.Second)},
+		{ID: "3", Sector: "alpha", Agent: "agy", Title: "", RawState: state.StateIdle, CreatedAt: base.Add(2 * time.Second)},
 	}
 	for _, s := range sessions {
 		if err := store.Save(s); err != nil {
@@ -231,7 +231,7 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 		}
 	}
 	if strings.Contains(view1, "✦ new") || strings.Contains(view1, "◈ new") {
-		t.Fatalf("expected empty/legacy-'new' sessions not to display 'new' title:\n%s", view1)
+		t.Fatalf("expected untitled sessions not to display a placeholder title:\n%s", view1)
 	}
 
 	// Pressing j moves focus highlight to the second card.

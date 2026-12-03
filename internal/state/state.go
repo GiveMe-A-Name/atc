@@ -24,10 +24,6 @@ const (
 	StateAsk        = "ask"         // amber: needs human decision/answer
 	StatePerm       = "perm"        // warm violet: needs quick permission approval
 	StateErr        = "err"         // coral red: actual failure (network/API/upstream/crash)
-
-	// Legacy aliases kept for backwards compatibility with older session files.
-	StateRun = StateWorking
-	StateOK  = StateReady
 )
 
 type Session struct {
@@ -43,7 +39,6 @@ type Session struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 	SeenAfterComplete bool       `json:"seen_after_complete,omitempty"`
-	PendingToolAt     *time.Time `json:"pending_tool_at,omitempty"`
 }
 
 // State transition methods are the single owner of Session status fields so callers
@@ -54,7 +49,6 @@ func (s *Session) SetIdle() {
 	s.Reason = ""
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func (s *Session) SetWorking() {
@@ -62,7 +56,6 @@ func (s *Session) SetWorking() {
 	s.Reason = ""
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func (s *Session) SetReady(at time.Time) {
@@ -71,7 +64,6 @@ func (s *Session) SetReady(at time.Time) {
 	t := at
 	s.CompletedAt = &t
 	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func (s *Session) SetAsk(reason string) {
@@ -82,7 +74,6 @@ func (s *Session) SetAsk(reason string) {
 	}
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func (s *Session) SetPerm(reason string) {
@@ -93,7 +84,6 @@ func (s *Session) SetPerm(reason string) {
 	}
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func (s *Session) SetErr(reason string) {
@@ -104,17 +94,16 @@ func (s *Session) SetErr(reason string) {
 	}
 	s.CompletedAt = nil
 	s.SeenAfterComplete = false
-	s.PendingToolAt = nil
 }
 
 func (s *Session) MarkSeen() {
-	if s.RawState == StateReady || s.RawState == "ok" {
+	if s.RawState == StateReady {
 		s.SeenAfterComplete = true
 	}
 }
 
 func (s *Session) ResumeIfCompleted() {
-	if s.RawState == StateReady || s.RawState == "ok" {
+	if s.RawState == StateReady {
 		s.SetWorking()
 	}
 }
@@ -129,7 +118,7 @@ func (s Session) EffectiveState(lastSweepAt time.Time) string {
 	switch s.RawState {
 	case StateErr, StatePerm, StateAsk:
 		return s.RawState
-	case StateReady, "ok":
+	case StateReady:
 		if s.SeenAfterComplete {
 			return StateIdle
 		}
@@ -139,9 +128,6 @@ func (s Session) EffectiveState(lastSweepAt time.Time) string {
 		return StateReady
 	case StateWorking:
 		return StateWorking
-	case "run":
-		// Legacy "run" value from pre-6-state session files; live hooks always write "working".
-		return StateIdle
 	default:
 		return StateIdle
 	}
