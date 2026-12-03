@@ -85,7 +85,7 @@ func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	step := 0
 	switch key.String() {
-	case "esc", "f2", "ctrl+c":
+	case "esc", "ctrl+t", "ctrl+c":
 		return m, tea.Quit
 	case "left", "h", "shift+tab":
 		step = -1
@@ -130,7 +130,7 @@ func (m *sessionMinimap) View() string { return "" }
 func (m *sessionMinimap) panel() string {
 	base := lipgloss.NewStyle().Background(colCanvas).Foreground(colTitleNorm)
 	if m.width < 14 || m.height < 7 {
-		return base.Render(truncateWidth("F2 map · Esc", m.width))
+		return base.Render(truncateWidth("Ctrl+T map · Esc", m.width))
 	}
 	// Match the board's workspace columns at this terminal width.
 	cols := min(mapColumns(max(1, m.width-4)), max(1, len(m.board.cfg.Sectors)))

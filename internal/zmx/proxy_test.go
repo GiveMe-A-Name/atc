@@ -196,14 +196,15 @@ func TestRunAttachedCtrlSlashTriggers(t *testing.T) {
 }
 
 func TestRunAttachedMinimapShortcut(t *testing.T) {
-	for _, key := range []string{"\x1bOQ", "\x1b[12~", "\x1b[[B", "\x1b[1;1Q", "\x1b[1;1:1Q"} {
+	for _, key := range []string{"\x14", "\x1b[116;5u", "\x1b[116;5:1u", "\x1b[27;5;116~"} {
 		outcome, got := runCaptureWithInput(t, func(w io.Writer) {
-			_, _ = io.WriteString(w, "draft"+key[:2])
+			split := len(key) / 2
+			_, _ = io.WriteString(w, "draft"+key[:split])
 			time.Sleep(2 * time.Millisecond)
-			_, _ = io.WriteString(w, key[2:])
+			_, _ = io.WriteString(w, key[split:])
 		})
 		if outcome != zmx.AttachResume || string(got) != "draft\x1c" {
-			t.Fatalf("F2 %q: outcome %v, agent received %q", key, outcome, got)
+			t.Fatalf("Ctrl+T %q: outcome %v, agent received %q", key, outcome, got)
 		}
 	}
 }
@@ -229,8 +230,8 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		_, _ = io.WriteString(w, "\x1b[47;5:2u")
 		_, _ = io.WriteString(w, "\x1b[47;5:3u")
 
-		// F2 releases are consumed; modified F2 still belongs to the agent.
-		_, _ = io.WriteString(w, "\x1b[1;1:3Q\x1b[1;2Q")
+		// F2 and modified T pass through. Consume only Ctrl+T repeat/release.
+		_, _ = io.WriteString(w, "\x1bOQ\x1b[1;1:3Q\x1b[116;6u\x1b\x14\x1b[116;5:2u\x1b[116;5:3u")
 
 		// Normal Ctrl+\ detach must exit RunAttached with AttachDetached.
 		_, _ = io.WriteString(w, "\x1c")
@@ -247,7 +248,7 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		"\x1b[47;6u" +
 		"\x1b[47;7u" +
 		"\x1b[27;6;47~" +
-		"\x1b[1;2Q" +
+		"\x1bOQ\x1b[1;1:3Q\x1b[116;6u\x1b\x14" +
 		"\x1c"
 	if string(got) != want {
 		t.Fatalf("forwarded bytes mismatch:\n got: %q (%s)\nwant: %q (%s)",

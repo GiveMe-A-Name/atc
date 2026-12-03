@@ -359,7 +359,7 @@ done
 // Exercise opening a temporary shell from inside a live agent session using
 // both legacy Ctrl+/ (0x1f) and Kitty CSI u (\x1b[47;5u), returning directly
 // to the same agent session on exit, and falling back cleanly to the board if
-// the agent exits while the temporary shell is open. Also verify F2 inspection
+// the agent exits while the temporary shell is open. Also verify Ctrl+T inspection
 // and draft recovery in the presence of a completed sibling.
 func TestAgentSessionShortcutRoundTrips(t *testing.T) {
 	if _, err := exec.LookPath("zmx"); err != nil {
@@ -580,7 +580,7 @@ done
 	}
 	key("unfinished")
 	expect("unfinished")
-	key("\x1bOQ")
+	key("\x14")
 	opened := ansi.Strip(expect("Esc close"))
 	if !strings.Contains(opened, "▸[–]") {
 		t.Fatalf("expected focus on current session: %q", opened)
@@ -592,7 +592,7 @@ done
 			t.Fatalf("missing %q on inspection: %q", want, inspected)
 		}
 	}
-	key("\x1b")
+	key("\x14")
 	expect("unfinished")
 	key("-draft\r")
 	expect("AGENT-ECHO:unfinished-draft:")

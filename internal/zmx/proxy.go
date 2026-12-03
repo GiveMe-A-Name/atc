@@ -31,6 +31,7 @@ const (
 )
 
 const (
+	ctrlTByte      = 0x14
 	ctrlSlashByte  = 0x1f
 	ctrlDetachByte = 0x1c
 	escByte        = 0x1b
@@ -45,7 +46,7 @@ const (
 // Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys) while forwarding
 // all other terminal I/O and window resizes transparently. When Ctrl+/ is
 // pressed, RunAttached sends Ctrl+\ to detach zmx cleanly and returns
-// AttachOpenShell. With showMap supplied, F2 freezes the screen and runs the
+// AttachOpenShell. With showMap supplied, Ctrl+T freezes the screen and runs the
 // minimap after detaching. AttachResume tells the caller to reattach by ID.
 func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func() error) (AttachOutcome, error) {
 	if stdin == nil {
@@ -334,7 +335,8 @@ type csiAction int
 
 const (
 	csiForward csiAction = iota
-	csiTrigger
+	csiShell
+	csiMap
 	csiSuppress
 )
 
@@ -365,9 +367,13 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		buf = data
 	}
 
+	keys := "\x1f\x1b"
+	if s.mapEnabled {
+		keys += "\x14"
+	}
 	i := 0
 	for i < len(buf) {
-		idx := bytes.IndexAny(buf[i:], "\x1f\x1b")
+		idx := bytes.IndexAny(buf[i:], keys)
 		if idx < 0 {
 			forward = append(forward, buf[i:]...)
 			return forward, AttachDetached
@@ -377,6 +383,9 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 			forward = append(forward, buf[i:j]...)
 		}
 
+		if buf[j] == ctrlTByte {
+			return forward, AttachResume
+		}
 		if buf[j] == ctrlSlashByte {
 			return forward, AttachOpenShell
 		}
@@ -387,21 +396,9 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 			s.pending = append([]byte(nil), rem...)
 			return forward, AttachDetached
 		}
-		if s.mapEnabled {
-			// SS3 (xterm/Kitty), CSI (rxvt) and Linux console F2.
-			for _, seq := range []string{"\x1bOQ", "\x1b[[B", "\x1b[12~"} {
-				if bytes.HasPrefix(rem, []byte(seq)) {
-					return forward, AttachResume
-				}
-				if bytes.HasPrefix([]byte(seq), rem) {
-					s.pending = bytes.Clone(rem)
-					return forward, AttachDetached
-				}
-			}
-		}
 		if rem[1] != '[' {
-			if rem[1] == ctrlSlashByte {
-				forward = append(forward, escByte, ctrlSlashByte)
+			if rem[1] == ctrlSlashByte || rem[1] == ctrlTByte {
+				forward = append(forward, escByte, rem[1])
 				i = j + 2
 				continue
 			}
@@ -425,21 +422,12 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 			continue
 		}
 
-		if s.mapEnabled && rem[k] == 'Q' {
-			params := string(rem[2:k])
-			switch params {
-			case "", "1", "1;1", "1;1:1":
-				return forward, AttachResume
-			case "1;1:2", "1;1:3":
-				i = j + k + 1
-				continue
-			}
-		}
-
 		if rem[k] == 'u' || rem[k] == '~' {
 			seq := rem[:k+1]
-			switch classifyCtrlSlashCSI(seq) {
-			case csiTrigger:
+			switch s.classifyCSI(seq) {
+			case csiMap:
+				return forward, AttachResume
+			case csiShell:
 				return forward, AttachOpenShell
 			case csiSuppress:
 				i = j + k + 1
@@ -464,13 +452,14 @@ func isCSIParamByte(b byte) bool {
 	return (b >= '0' && b <= '9') || b == ';' || b == ':'
 }
 
-func classifyCtrlSlashCSI(seq []byte) csiAction {
+func (s *shortcutScanner) classifyCSI(seq []byte) csiAction {
 	if len(seq) < 4 || seq[0] != escByte || seq[1] != '[' {
 		return csiForward
 	}
 	final := seq[len(seq)-1]
 	body := string(seq[2 : len(seq)-1])
 
+	var keyCode string
 	switch final {
 	case 'u':
 		// Kitty keyboard protocol: CSI <key>[:...] ; <mods>[:<event>] [; <text>] u
@@ -478,33 +467,38 @@ func classifyCtrlSlashCSI(seq []byte) csiAction {
 		if len(parts) < 2 {
 			return csiForward
 		}
-		keyCode, _, _ := strings.Cut(parts[0], ":")
-		if keyCode != "47" {
-			return csiForward
-		}
+		keyCode, _, _ = strings.Cut(parts[0], ":")
 		modStr, eventStr, _ := strings.Cut(parts[1], ":")
 		if !isCtrlOnlyModifier(modStr) {
 			return csiForward
 		}
 		switch eventStr {
 		case "", "1":
-			return csiTrigger
 		case "2", "3":
-			return csiSuppress
+			if keyCode == "47" || (s.mapEnabled && keyCode == "116") {
+				return csiSuppress
+			}
+			return csiForward
 		default:
 			return csiForward
 		}
 
 	case '~':
-		// xterm modifyOtherKeys mode 2: CSI 27 ; <mods> ; 47 ~
+		// xterm modifyOtherKeys mode 2: CSI 27 ; <mods> ; <key> ~
 		parts := strings.Split(body, ";")
-		if len(parts) != 3 || parts[0] != "27" || parts[2] != "47" {
+		if len(parts) != 3 || parts[0] != "27" {
 			return csiForward
 		}
 		if !isCtrlOnlyModifier(parts[1]) {
 			return csiForward
 		}
-		return csiTrigger
+		keyCode = parts[2]
+	}
+	if keyCode == "47" {
+		return csiShell
+	}
+	if s.mapEnabled && keyCode == "116" {
+		return csiMap
 	}
 	return csiForward
 }
