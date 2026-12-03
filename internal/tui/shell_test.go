@@ -34,12 +34,12 @@ func TestShellHintVisibleInMapAndCardsFocus(t *testing.T) {
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m = um.(tui.Model)
 
-	if view := m.View(); !strings.Contains(view, "t shell") {
-		t.Fatalf("expected 't shell' hint in map focus:\n%s", view)
+	if view := m.View(); !strings.Contains(view, "Ctrl+/ shell") {
+		t.Fatalf("expected 'Ctrl+/ shell' hint in map focus:\n%s", view)
 	}
 	m, _ = boardKey(m, "enter")
-	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ shell-task") || !strings.Contains(view, "t shell") {
-		t.Fatalf("expected the selected card and 't shell' hint:\n%s", view)
+	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ shell-task") || !strings.Contains(view, "Ctrl+/ shell") {
+		t.Fatalf("expected the selected card and 'Ctrl+/ shell' hint:\n%s", view)
 	}
 }
 
@@ -55,7 +55,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "t")
+		m, cmd = boardKey(m, "ctrl+/")
 		if cmd != nil {
 			t.Fatalf("expected nil cmd when no sectors exist, got %v", cmd)
 		}
@@ -78,7 +78,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "t")
+		m, cmd = boardKey(m, "ctrl+/")
 		if cmd != nil {
 			t.Fatalf("expected nil cmd for missing workspace, got %v", cmd)
 		}
@@ -104,7 +104,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "t")
+		m, cmd = boardKey(m, "ctrl+/")
 		if cmd != nil {
 			t.Fatalf("expected nil cmd when workspace path is a file, got %v", cmd)
 		}
@@ -127,7 +127,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "t")
+		m, cmd = boardKey(m, "ctrl+/")
 		if cmd != nil {
 			t.Fatalf("expected nil cmd for nonexistent SHELL, got %v", cmd)
 		}
@@ -161,19 +161,25 @@ func TestOpenShellFromMapAndCardsCreatesNoSession(t *testing.T) {
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m = um.(tui.Model)
 
-	// Press 't' while focused on the workspace map.
+	// Bare 't' must no longer open the shell.
 	var cmd tea.Cmd
 	m, cmd = boardKey(m, "t")
+	if cmd != nil {
+		t.Fatalf("expected bare 't' to be a no-op, got %v", cmd)
+	}
+
+	// Press Ctrl+/ while focused on the workspace map.
+	m, cmd = boardKey(m, "ctrl+/")
 	if cmd == nil {
 		t.Fatal("expected shell exec command from map focus")
 	}
 
-	// Press 't' while focused on a card.
+	// Press Ctrl+/ while focused on a card.
 	m, _ = boardKey(m, "enter")
 	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ existing-task") {
 		t.Fatalf("expected existing-task to have focus before opening the shell:\n%s", view)
 	}
-	m, cmd = boardKey(m, "t")
+	m, cmd = boardKey(m, "ctrl+/")
 	if cmd == nil {
 		t.Fatal("expected shell exec command from cards focus")
 	}
@@ -237,7 +243,7 @@ func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
 	if !strings.Contains(view, "█ ▸ ✻ task-a2-updated") {
 		t.Fatalf("expected refreshed title with card focus preserved:\n%s", view)
 	}
-	if !strings.Contains(view, "t shell") {
+	if !strings.Contains(view, "Ctrl+/ shell") {
 		t.Fatalf("expected normal bottom bar hints after silent exit:\n%s", view)
 	}
 
@@ -247,4 +253,60 @@ func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
 	if !strings.Contains(m.View(), "exec failed") {
 		t.Fatalf("expected non-exit error to surface in status bar:\n%s", m.View())
 	}
+}
+
+func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(state.Session{
+		ID: "s1", Sector: "alpha", Agent: "claude", Title: "modal-task", RawState: state.StateIdle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}},
+	}
+
+	t.Run("spawn mode", func(t *testing.T) {
+		m := tui.New(cfg, "", store)
+		defer m.Close()
+		um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+		m = um.(tui.Model)
+		m, _ = boardKey(m, "n")
+		var cmd tea.Cmd
+		m, cmd = boardKey(m, "ctrl+/")
+		if cmd != nil {
+			t.Fatalf("expected nil cmd in spawn mode, got %v", cmd)
+		}
+	})
+
+	t.Run("add sector mode", func(t *testing.T) {
+		m := tui.New(cfg, "", store)
+		defer m.Close()
+		um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+		m = um.(tui.Model)
+		m, _ = boardKey(m, "N")
+		var cmd tea.Cmd
+		m, cmd = boardKey(m, "ctrl+/")
+		if cmd != nil {
+			t.Fatalf("expected nil cmd in add-sector mode, got %v", cmd)
+		}
+	})
+
+	t.Run("confirm close mode", func(t *testing.T) {
+		m := tui.New(cfg, "", store)
+		defer m.Close()
+		um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+		m = um.(tui.Model)
+		m, _ = boardKey(m, "enter")
+		m, _ = boardKey(m, "x")
+		var cmd tea.Cmd
+		m, cmd = boardKey(m, "ctrl+/")
+		if cmd != nil {
+			t.Fatalf("expected nil cmd in confirm-close mode, got %v", cmd)
+		}
+	})
 }
