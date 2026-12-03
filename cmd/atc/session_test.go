@@ -190,3 +190,154 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	}
 	key("q")
 }
+
+// Exercise opening a temporary full-screen workspace shell with 't', running
+// commands in the workspace directory, exiting with a non-zero exit code, and
+// returning cleanly to the board with zero sessions created.
+func TestWorkspaceShellRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("zmx"); err != nil {
+		t.Skip("requires zmx")
+	}
+	root, err := os.MkdirTemp("/tmp", "atc-shell-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+
+	stateRoot := filepath.Join(root, "state")
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("ATC_SESSION_ID", "stale-session")
+	t.Setenv("ATC_AGENT", "stale-agent")
+
+	conf := filepath.Join(root, "atc")
+	if err := os.Mkdir(conf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "test workspace")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeShell := filepath.Join(root, "fake-shell.sh")
+	const shellScript = `#!/bin/sh
+printf 'SHELL-READY:%s|%s|%s|%s\n' "$(pwd -P)" "$ATC_SECTOR" "$ATC_SESSION_ID" "$ATC_AGENT"
+while IFS= read -r line; do
+  case "$line" in
+    exit1)
+      printf 'SHELL-BYE\n'
+      exit 1
+      ;;
+    *)
+      printf 'SHELL-ECHO:%s\n' "$line"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeShell, []byte(shellScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", fakeShell)
+
+	cfgBody := fmt.Sprintf("[[sectors]]\nname = %q\npath = %q\n", "shell-ws", project)
+	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(root, "bin", "atc")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, bin)
+	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 35, Cols: 140})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { tty.Close(); cancel(); cmd.Wait() }()
+
+	chunks := make(chan string, 16)
+	go func() {
+		defer close(chunks)
+		var b [4096]byte
+		for {
+			n, err := tty.Read(b[:])
+			if n > 0 {
+				select {
+				case chunks <- string(b[:n]):
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var screen bytes.Buffer
+	expect := func(want string) string {
+		t.Helper()
+		for !strings.Contains(screen.String(), want) {
+			select {
+			case chunk, ok := <-chunks:
+				if !ok {
+					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
+				}
+				screen.WriteString(chunk)
+			case <-ctx.Done():
+				t.Fatalf("waiting for %q: %s", want, screen.String())
+			}
+		}
+		got := screen.String()
+		screen.Reset()
+		return got
+	}
+	key := func(keys string) {
+		t.Helper()
+		if _, err := tty.WriteString(keys); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expect("shell-ws")
+	key("t")
+	banner := expect("SHELL-READY:" + realProject + "|shell-ws||")
+	if !strings.Contains(banner, "[atc: shell-ws] exit or Ctrl-D to return") {
+		t.Fatalf("expected faint return hint before shell prompt, got: %q", banner)
+	}
+
+	key("git status\r")
+	expect("SHELL-ECHO:git status")
+
+	// Exit with non-zero status; ATC should return silently with normal hints.
+	key("exit1\r")
+	after := expect("quit")
+	if strings.Contains(after, "exit status") {
+		t.Fatalf("unexpected non-zero exit error on return: %q", after)
+	}
+	if !strings.Contains(after, "0 agents") {
+		t.Fatalf("expected board header with 0 agents after return: %q", after)
+	}
+
+	// Opening a temporary shell must not create tracked session records or zmx sockets.
+	records, err := filepath.Glob(filepath.Join(stateRoot, "atc", "zmx-sessions", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 0 {
+		t.Fatalf("expected zero tracked sessions, got %v", records)
+	}
+	if _, err := os.Stat(filepath.Join(stateRoot, "atc", "zmx-sessions", "sockets")); !os.IsNotExist(err) {
+		t.Fatalf("expected no zmx socket directory created, got err=%v", err)
+	}
+
+	key("q")
+}
