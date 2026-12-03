@@ -129,7 +129,7 @@ func runSetupHooks(args []string) error {
 	fs := flag.NewFlagSet("setup-hooks", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dryRun := fs.Bool("dry-run", false, "preview changes without writing files")
-	binPath := fs.String("bin", "", "path to atc binary (defaults to current executable)")
+	binPath := fs.String("bin", "", "path to atc binary (defaults to this executable, using its stable Homebrew link when available)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(os.Stdout, commandHelp["setup-hooks"])
@@ -377,7 +377,7 @@ Rerun after upgrading ATC; in Codex, open /hooks to trust newly added hooks.
 
 Flags:
   --dry-run      Preview hook changes without writing files
-  --bin string   Path to atc binary (defaults to current executable)
+  --bin string   Path to atc binary (defaults to this executable, using its stable Homebrew link when available)
 `,
 	"hook": `Usage: atc hook [--session ID] <claude|codex|agy> <event>
 

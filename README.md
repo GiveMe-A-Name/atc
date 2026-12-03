@@ -21,6 +21,12 @@ go build -o atc ./cmd/atc
 
 After upgrading ATC, rerun `atc setup-hooks` (and open `/hooks` in Codex to trust newly added hooks).
 
+## Packaging for Apple Silicon
+
+On the build machine, run `sh scripts/package-macos-arm64.sh 0.1.0` (replace the version for each release). This only prepares local files under `dist/v0.1.0/`: a macOS ARM64 archive, `SHA256SUMS`, and `Formula/atc.rb`. It does not create a tag, publish anything, or install hooks.
+
+For a Homebrew release, attach the archive to the matching `v0.1.0` GitHub Release and put the generated formula in your `homebrew-tap` repository. The formula installs the prebuilt executable and depends on `zmx`, not Go. Once published, run `brew install neurosnap/tap/zmx giveme-a-name/tap/atc` on the other Apple Silicon Mac, then `atc setup-hooks`. No `--bin` is needed for a linked Homebrew installation.
+
 ## Usage
 
 Run `atc --help` for commands, TUI keybindings, status indicators, and configuration paths, or `atc help <command>` for command-specific details.

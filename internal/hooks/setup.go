@@ -16,15 +16,37 @@ type SetupReport struct {
 	Details string
 }
 
+// A Homebrew keg is replaced on upgrade. Use its prefix link only when it
+// actually points to this executable, not another installation of atc.
+func defaultHookBin() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "atc"
+	}
+	bin := filepath.Dir(exe)
+	rack := filepath.Dir(filepath.Dir(bin)) // Cellar/atc/<version>/bin -> Cellar/atc
+	cellar := filepath.Dir(rack)
+	if filepath.Base(exe) != "atc" || filepath.Base(bin) != "bin" || filepath.Base(rack) != "atc" || filepath.Base(cellar) != "Cellar" {
+		return exe
+	}
+	current, err := os.Stat(exe)
+	if err != nil {
+		return exe
+	}
+	prefix := filepath.Dir(cellar)
+	for _, link := range []string{filepath.Join(prefix, "bin", "atc"), filepath.Join(prefix, "opt", "atc", "bin", "atc")} {
+		if linked, err := os.Stat(link); err == nil && os.SameFile(current, linked) {
+			return link
+		}
+	}
+	return exe
+}
+
 // SetupAll non-destructively installs ATC hooks into Claude Code, Codex CLI, and AGY CLI configs.
 // If dryRun is true, it only reports what would be updated without writing files.
 func SetupAll(atcBin string, dryRun bool) ([]SetupReport, error) {
 	if atcBin == "" {
-		if exe, err := os.Executable(); err == nil {
-			atcBin = exe
-		} else {
-			atcBin = "atc"
-		}
+		atcBin = defaultHookBin()
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
