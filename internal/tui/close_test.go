@@ -46,29 +46,8 @@ func newCloseTestModel(t *testing.T) (tui.Model, *state.Store, string) {
 	cfg := config.Config{Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}}}
 	m := tui.New(cfg, "", store)
 	t.Cleanup(m.Close)
+	m, _ = boardKey(m, "tab")
 	return m, store, logPath
-}
-
-func closeTestKey(m tui.Model, key string) (tui.Model, tea.Cmd) {
-	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
-	switch key {
-	case "enter":
-		msg = tea.KeyMsg{Type: tea.KeyEnter}
-	case "esc":
-		msg = tea.KeyMsg{Type: tea.KeyEsc}
-	case "ctrl+c":
-		msg = tea.KeyMsg{Type: tea.KeyCtrlC}
-	case "tab":
-		msg = tea.KeyMsg{Type: tea.KeyTab}
-	case "shift+tab":
-		msg = tea.KeyMsg{Type: tea.KeyShiftTab}
-	case "left":
-		msg = tea.KeyMsg{Type: tea.KeyLeft}
-	case "right":
-		msg = tea.KeyMsg{Type: tea.KeyRight}
-	}
-	updated, cmd := m.Update(msg)
-	return updated.(tui.Model), cmd
 }
 
 func assertNoCloseCommand(t *testing.T, logPath string) {
@@ -80,7 +59,7 @@ func assertNoCloseCommand(t *testing.T, logPath string) {
 
 func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
-	m, cmd := closeTestKey(m, "x")
+	m, cmd := boardKey(m, "x")
 	if cmd != nil {
 		t.Fatalf("expected confirmation dialog without immediate command, got %v", cmd)
 	}
@@ -96,13 +75,13 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	}
 	// Repeated delete and navigation keys must not bypass or change the target.
 	for _, key := range []string{"x", "j"} {
-		m, _ = closeTestKey(m, key)
+		m, _ = boardKey(m, key)
 		v := m.View()
 		if !strings.Contains(v, "Close agent?") || !strings.Contains(v, "codex · first") {
 			t.Fatalf("key %q changed or dismissed the pending close dialog:\n%s", key, v)
 		}
 	}
-	m, _ = closeTestKey(m, "n")
+	m, _ = boardKey(m, "n")
 	if strings.Contains(m.View(), "Close agent?") {
 		t.Fatalf("expected 'n' to dismiss dialog:\n%s", m.View())
 	}
@@ -119,10 +98,10 @@ func TestCloseAgentCancellation(t *testing.T) {
 	} {
 		t.Run(strings.Join(keys, "+"), func(t *testing.T) {
 			m, store, logPath := newCloseTestModel(t)
-			m, _ = closeTestKey(m, "x")
+			m, _ = boardKey(m, "x")
 			for _, key := range keys {
 				var cmd tea.Cmd
-				m, cmd = closeTestKey(m, key)
+				m, cmd = boardKey(m, key)
 				if cmd != nil {
 					t.Fatalf("cancel key %q unexpectedly returned a command", key)
 				}
@@ -145,9 +124,9 @@ func TestCloseAgentConfirmation(t *testing.T) {
 	} {
 		t.Run(strings.Join(keys, "+"), func(t *testing.T) {
 			m, store, logPath := newCloseTestModel(t)
-			m, _ = closeTestKey(m, "x")
+			m, _ = boardKey(m, "x")
 			for _, key := range keys {
-				m, _ = closeTestKey(m, key)
+				m, _ = boardKey(m, key)
 			}
 			view := m.View()
 			if strings.Contains(view, "Close agent?") {
@@ -172,7 +151,7 @@ func TestCloseAgentConfirmation(t *testing.T) {
 
 func TestCloseAgentPinsTargetAcrossRefresh(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
-	m, _ = closeTestKey(m, "x")
+	m, _ = boardKey(m, "x")
 	// Make the other session move into the same cursor position.
 	if _, err := store.Update("first", func(s *state.Session) {
 		s.CreatedAt = s.CreatedAt.Add(time.Hour)
@@ -184,7 +163,7 @@ func TestCloseAgentPinsTargetAcrossRefresh(t *testing.T) {
 	if !strings.Contains(m.View(), "codex · first") {
 		t.Fatal("dialog lost the original target after refresh")
 	}
-	m, _ = closeTestKey(m, "y")
+	m, _ = boardKey(m, "y")
 	if _, err := store.Load("second"); err != nil {
 		t.Fatalf("background refresh caused the wrong session to be deleted: %v", err)
 	}
@@ -196,13 +175,13 @@ func TestCloseAgentPinsTargetAcrossRefresh(t *testing.T) {
 
 func TestCloseAgentAlreadyRemoved(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
-	m, _ = closeTestKey(m, "x")
+	m, _ = boardKey(m, "x")
 	if err := store.Delete("first"); err != nil {
 		t.Fatal(err)
 	}
 	updated, _ := m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
-	m, _ = closeTestKey(m, "y")
+	m, _ = boardKey(m, "y")
 	if strings.Contains(m.View(), "Close agent?") {
 		t.Fatalf("expected stale confirmation to close harmlessly:\n%s", m.View())
 	}
@@ -217,8 +196,8 @@ func TestCloseAgentKillFailurePreservesSession(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	m = updated.(tui.Model)
 	t.Setenv("ATC_TEST_ZMX_FAIL", "1")
-	m, _ = closeTestKey(m, "x")
-	m, _ = closeTestKey(m, "y")
+	m, _ = boardKey(m, "x")
+	m, _ = boardKey(m, "y")
 	if !strings.Contains(m.View(), "permission denied") {
 		t.Fatalf("expected kill error reported in view:\n%s", m.View())
 	}
@@ -236,7 +215,7 @@ func TestCloseAgentEmptySector(t *testing.T) {
 	}
 	updated, _ := m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
-	m, _ = closeTestKey(m, "x")
+	m, _ = boardKey(m, "x")
 	if strings.Contains(m.View(), "Close agent?") {
 		t.Fatalf("expected no dialog for an empty sector:\n%s", m.View())
 	}

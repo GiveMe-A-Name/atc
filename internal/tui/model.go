@@ -27,7 +27,6 @@ const (
 	colTitleNorm  = lipgloss.Color("#9E9690")
 	colTitleDone  = lipgloss.Color("#CFC8C0")
 	colDim        = lipgloss.Color("#59524E")
-	colDimmer     = lipgloss.Color("#48423F")
 	colClock      = lipgloss.Color("#6B625E")
 
 	colIdleBar        = lipgloss.Color("#322D2B")
@@ -95,15 +94,14 @@ type Model struct {
 	bySector map[string][]state.Session
 
 	// Cursor & viewport state (spatial stability)
-	colIdx     int
-	rowIdx     int
-	colOffset  int
-	rowOffsets map[int]int
+	workspaceIdx int
+	agentIdx     int
+	cardsFocused bool
 
 	// Automatic silent sweep reservoir + subtle working spinner
 	sweepInterval time.Duration
 	lastSweepAt   time.Time
-	nextSweepAt   time.Time
+	now           time.Time
 	spinIdx       int
 
 	mode        mode
@@ -133,10 +131,9 @@ func New(cfg config.Config, cfgPath string, store *state.Store) Model {
 		cfgPath:       cfgPath,
 		store:         store,
 		bySector:      make(map[string][]state.Session),
-		rowOffsets:    make(map[int]int),
 		sweepInterval: interval,
 		lastSweepAt:   now,
-		nextSweepAt:   now.Add(interval),
+		now:           now,
 		lastAgent:     cfg.DefaultAgent,
 		watchCh:       watchCh,
 		cancel:        cancel,
@@ -191,116 +188,62 @@ func (m *Model) reloadSessions() {
 		m.statusMsg = err.Error()
 		return
 	}
+	selected, hadSelection := m.focusedSession()
 	m.sessions = all
 	grouped := make(map[string][]state.Session, len(m.cfg.Sectors))
 	for _, s := range all {
 		grouped[s.Sector] = append(grouped[s.Sector], s)
 	}
 	m.bySector = grouped
+	if hadSelection {
+		for i, session := range m.sectorTasks(m.workspaceIdx) {
+			if session.ID == selected.ID {
+				m.agentIdx = i
+				break
+			}
+		}
+	}
 	m.clampCursor()
 }
 
 func (m *Model) clampCursor() {
+	m.workspaceIdx = max(0, min(m.workspaceIdx, len(m.cfg.Sectors)-1))
+	m.agentIdx = max(0, min(m.agentIdx, len(m.sectorTasks(m.workspaceIdx))-1))
 	if len(m.cfg.Sectors) == 0 {
-		m.colIdx = 0
-		m.rowIdx = 0
-		return
+		m.cardsFocused = false
 	}
-	if m.colIdx < 0 {
-		m.colIdx = 0
-	}
-	if m.colIdx >= len(m.cfg.Sectors) {
-		m.colIdx = len(m.cfg.Sectors) - 1
-	}
-	tasks := m.sectorTasks(m.colIdx)
-	if len(tasks) == 0 {
-		m.rowIdx = 0
-	} else {
-		if m.rowIdx < 0 {
-			m.rowIdx = 0
-		}
-		if m.rowIdx >= len(tasks) {
-			m.rowIdx = len(tasks) - 1
-		}
-	}
-	m.ensureVisible()
 }
 
-func (m Model) sectorTasks(col int) []state.Session {
-	if col < 0 || col >= len(m.cfg.Sectors) {
+func (m Model) sectorTasks(index int) []state.Session {
+	if index < 0 || index >= len(m.cfg.Sectors) {
 		return nil
 	}
-	return m.bySector[m.cfg.Sectors[col].Name]
+	return m.bySector[m.cfg.Sectors[index].Name]
 }
 
 func (m Model) focusedSession() (state.Session, bool) {
-	tasks := m.sectorTasks(m.colIdx)
-	if len(tasks) == 0 || m.rowIdx < 0 || m.rowIdx >= len(tasks) {
+	tasks := m.sectorTasks(m.workspaceIdx)
+	if len(tasks) == 0 || m.agentIdx < 0 || m.agentIdx >= len(tasks) {
 		return state.Session{}, false
 	}
-	return tasks[m.rowIdx], true
+	return tasks[m.agentIdx], true
 }
 
-func (m Model) visibleColCount() int {
-	total := len(m.cfg.Sectors)
-	if total == 0 {
-		return 1
-	}
-	maxCols := 4
-	if m.width > 0 {
-		avail := m.width - 6
-		byWidth := avail / 26
-		if byWidth < 1 {
-			byWidth = 1
-		}
-		if byWidth < maxCols {
-			maxCols = byWidth
-		}
-	}
-	if total < maxCols {
-		return total
-	}
-	return maxCols
-}
-
-func (m Model) visibleRowsPerCol() int {
-	// Top bar (3) + sector header (3) + bottom bar (2) + margins (2) = 10 lines overhead.
-	// Each task item takes 3 lines (2 content lines + 1 spacer line).
-	if m.height <= 14 {
-		return 2
-	}
-	avail := m.height - 11
-	rows := avail / 3
-	if rows < 1 {
-		rows = 1
-	}
-	return rows
-}
-
-func (m *Model) ensureVisible() {
-	visCols := m.visibleColCount()
-	if m.colIdx < m.colOffset {
-		m.colOffset = m.colIdx
-	}
-	if m.colIdx >= m.colOffset+visCols {
-		m.colOffset = m.colIdx - visCols + 1
-	}
-	if m.colOffset < 0 {
-		m.colOffset = 0
+func (m *Model) moveCursor(dx, dy int) {
+	if m.cardsFocused {
+		m.agentIdx += dy
+		m.clampCursor()
+		return
 	}
 
-	visRows := m.visibleRowsPerCol()
-	off := m.rowOffsets[m.colIdx]
-	if m.rowIdx < off {
-		off = m.rowIdx
+	cols := mapColumns(m.contentWidth())
+	col := m.workspaceIdx%cols + dx
+	target := m.workspaceIdx + dx + dy*cols
+	if col < 0 || col >= cols || target < 0 || target >= len(m.cfg.Sectors) {
+		return
 	}
-	if m.rowIdx >= off+visRows {
-		off = m.rowIdx - visRows + 1
-	}
-	if off < 0 {
-		off = 0
-	}
-	m.rowOffsets[m.colIdx] = off
+	m.workspaceIdx = target
+	m.agentIdx = 0
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -308,16 +251,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.ensureVisible()
 		return m, nil
 
 	case TickMsg:
-		now := time.Time(msg)
+		m.now = time.Time(msg)
 		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
-		if !now.Before(m.nextSweepAt) {
+		if m.now.Sub(m.lastSweepAt) >= m.sweepInterval {
 			// Automatic sweep gate opens: reveal all batched `ready` completions and start next silent cycle.
-			m.lastSweepAt = now
-			m.nextSweepAt = now.Add(m.sweepInterval)
+			m.lastSweepAt = m.now
 		}
 		return m, tickCmd()
 
@@ -374,9 +315,9 @@ func (m *Model) focusByID(id string) {
 	for ci, sec := range m.cfg.Sectors {
 		for ri, s := range m.bySector[sec.Name] {
 			if s.ID == id {
-				m.colIdx = ci
-				m.rowIdx = ri
-				m.ensureVisible()
+				m.workspaceIdx = ci
+				m.agentIdx = ri
+				m.cardsFocused = true
 				return
 			}
 		}
@@ -392,35 +333,16 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case "h", "left":
-		if m.colIdx > 0 {
-			m.colIdx--
-			m.clampCursor()
-		}
+		m.moveCursor(-1, 0)
 	case "l", "right":
-		if m.colIdx < len(m.cfg.Sectors)-1 {
-			m.colIdx++
-			m.clampCursor()
-		}
-	case "tab":
-		if len(m.cfg.Sectors) > 0 {
-			m.colIdx = (m.colIdx + 1) % len(m.cfg.Sectors)
-			m.clampCursor()
-		}
-	case "shift+tab":
-		if len(m.cfg.Sectors) > 0 {
-			m.colIdx = (m.colIdx - 1 + len(m.cfg.Sectors)) % len(m.cfg.Sectors)
-			m.clampCursor()
-		}
+		m.moveCursor(1, 0)
 	case "j", "down":
-		tasks := m.sectorTasks(m.colIdx)
-		if m.rowIdx < len(tasks)-1 {
-			m.rowIdx++
-			m.ensureVisible()
-		}
+		m.moveCursor(0, 1)
 	case "k", "up":
-		if m.rowIdx > 0 {
-			m.rowIdx--
-			m.ensureVisible()
+		m.moveCursor(0, -1)
+	case "tab", "shift+tab":
+		if len(m.cfg.Sectors) > 0 {
+			m.cardsFocused = !m.cardsFocused
 		}
 	case "n":
 		if len(m.cfg.Sectors) == 0 {
@@ -439,8 +361,8 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.cfg.Sectors) == 0 {
 			return m, nil
 		}
-		sec := m.cfg.Sectors[m.colIdx]
-		if len(m.sectorTasks(m.colIdx)) > 0 {
+		sec := m.cfg.Sectors[m.workspaceIdx]
+		if len(m.sectorTasks(m.workspaceIdx)) > 0 {
 			m.statusMsg = fmt.Sprintf("close active agents in %s first", sec.Name)
 			return m, nil
 		}
@@ -452,13 +374,14 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.cfg = updated
 		} else {
-			m.cfg.Sectors = append(m.cfg.Sectors[:m.colIdx], m.cfg.Sectors[m.colIdx+1:]...)
+			m.cfg.Sectors = append(m.cfg.Sectors[:m.workspaceIdx], m.cfg.Sectors[m.workspaceIdx+1:]...)
 		}
+		m.cardsFocused = false
 		m.clampCursor()
 		return m, nil
 
 	case "x":
-		if s, ok := m.focusedSession(); ok {
+		if s, ok := m.focusedSession(); m.cardsFocused && ok {
 			m.mode = modeConfirmClose
 			m.closeTarget = s
 			m.closeConfirm = false
@@ -467,7 +390,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "enter":
 		s, ok := m.focusedSession()
-		if !ok {
+		if !m.cardsFocused || !ok {
 			return m, nil
 		}
 		cmd, err := zmx.Attach(s.ID)
@@ -561,9 +484,9 @@ func (m Model) handleAddSectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.cfg = updated
-		m.colIdx = len(m.cfg.Sectors) - 1
-		m.rowIdx = 0
-		m.ensureVisible()
+		m.workspaceIdx = len(m.cfg.Sectors) - 1
+		m.agentIdx = 0
+		m.cardsFocused = false
 		return m, nil
 	case tea.KeyRunes:
 		m.sectorInput += string(msg.Runes)
@@ -598,7 +521,7 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	m.mode = modeNormal
 	m.lastAgent = agent
-	sec := m.cfg.Sectors[m.colIdx]
+	sec := m.cfg.Sectors[m.workspaceIdx]
 	id := state.NewID()
 	agentCmd := m.cfg.AgentCommand(agent)
 	setEnv, unsetEnv := m.cfg.ResolveAgentEnv(agent)
@@ -717,254 +640,76 @@ func looksLikePermissionPrompt(tail string) bool {
 
 // ---------------- Rendering (V3 OpenCode Warm Borderless) ----------------
 
-func (m Model) View() string {
-	w := m.width
-	h := m.height
-	if w <= 0 {
-		w = 120
+func (m Model) contentWidth() int {
+	if m.width <= 0 {
+		return 116
 	}
+	if m.width < 8 {
+		return m.width
+	}
+	return m.width - 4
+}
+
+func (m Model) View() string {
+	w, h := m.contentWidth(), m.height
 	if h <= 0 {
 		h = 34
 	}
-
-	innerW := w - 4
-	if innerW < 40 {
-		innerW = 40
-	}
-
-	topBar := m.renderTopBar(innerW)
-	sepLine := lipgloss.NewStyle().Foreground(colHairline).Background(colCanvas).Render(strings.Repeat("─", innerW))
-	bodyH := h - 6
-	if bodyH < 6 {
-		bodyH = 6
-	}
-	body := m.renderColumns(innerW, bodyH)
+	bodyH := max(1, h-6)
+	sep := lipgloss.NewStyle().Foreground(colHairActive).Background(colCanvas).Render(strings.Repeat("─", w))
+	var body string
 	if m.mode == modeConfirmClose {
-		body = lipgloss.Place(innerW, bodyH, lipgloss.Center, lipgloss.Center,
-			m.renderCloseDialog(innerW), lipgloss.WithWhitespaceBackground(colCanvas))
+		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, m.renderCloseDialog(w),
+			lipgloss.WithWhitespaceBackground(colCanvas))
+	} else {
+		body = m.renderBoard(w, bodyH, sep)
 	}
-	bottomBar := m.renderBottomBar(innerW)
 
-	content := lipgloss.JoinVertical(
-		lipgloss.Left,
-		topBar,
-		sepLine,
-		"",
-		body,
-		sepLine,
-		bottomBar,
-	)
-
-	return lipgloss.Place(
-		w, h,
-		lipgloss.Center, lipgloss.Top,
-		lipgloss.NewStyle().Background(colCanvas).Padding(1, 2).Render(content),
-		lipgloss.WithWhitespaceBackground(colCanvas),
-	)
+	canvas := lipgloss.NewStyle().Background(colCanvas)
+	body = canvas.Width(w).Height(bodyH).MaxWidth(w).MaxHeight(bodyH).Render(body)
+	content := strings.Join([]string{m.renderTopBar(w), sep, body, sep, m.renderBottomBar(w)}, "\n")
+	pad := 2
+	if m.width > 0 && m.width < 8 {
+		pad = 0
+	}
+	return canvas.Padding(1, pad).MaxWidth(w + 2*pad).MaxHeight(h).Render(content)
 }
 
-func (m Model) renderTopBar(innerW int) string {
-	left := lipgloss.NewStyle().Foreground(colTitleHi).Bold(true).Background(colCanvas).Render("ATC") +
-		lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).Render(
-			fmt.Sprintf("  /  %d sectors  ·  %d agents", len(m.cfg.Sectors), len(m.sessions)),
-		)
-
-	errCount, permCount, askCount, readyCount := 0, 0, 0, 0
-	for _, s := range m.sessions {
-		switch s.EffectiveState(m.lastSweepAt) {
-		case state.StateErr:
-			errCount++
-		case state.StatePerm:
-			permCount++
-		case state.StateAsk:
-			askCount++
-		case state.StateReady:
-			readyCount++
-		}
+func countLabel(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
 	}
-
-	var rParts []string
-	if errCount > 0 {
-		rParts = append(rParts,
-			lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(fmt.Sprintf("● %d err", errCount)),
-		)
-	}
-	if permCount > 0 {
-		rParts = append(rParts,
-			lipgloss.NewStyle().Foreground(colPermBar).Background(colCanvas).Render(fmt.Sprintf("● %d perm", permCount)),
-		)
-	}
-	if askCount > 0 {
-		rParts = append(rParts,
-			lipgloss.NewStyle().Foreground(colAskBar).Background(colCanvas).Render(fmt.Sprintf("● %d confirm", askCount)),
-		)
-	}
-	if readyCount > 0 {
-		rParts = append(rParts,
-			lipgloss.NewStyle().Foreground(colReadyBar).Background(colCanvas).Render(fmt.Sprintf("● %d ready", readyCount)),
-		)
-	}
-
-	rem := time.Until(m.nextSweepAt)
-	if rem < 0 {
-		rem = 0
-	}
-	mins := int(rem.Minutes())
-	secs := int(rem.Seconds()) % 60
-	rParts = append(rParts,
-		lipgloss.NewStyle().Foreground(colClock).Background(colCanvas).Render(fmt.Sprintf("sweep %02d:%02d", mins, secs)),
-	)
-
-	right := strings.Join(rParts, lipgloss.NewStyle().Background(colCanvas).Render("   "))
-	gap := innerW - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 2 {
-		gap = 2
-	}
-	return left + lipgloss.NewStyle().Background(colCanvas).Render(strings.Repeat(" ", gap)) + right
+	return fmt.Sprintf("%d %s", n, noun)
 }
 
-func (m Model) renderColumns(innerW, bodyH int) string {
-	if len(m.cfg.Sectors) == 0 {
-		return lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).Height(bodyH).
-			Render("No sectors configured in ~/.config/atc/config.toml")
+func (m Model) renderTopBar(w int) string {
+	base := lipgloss.NewStyle().Background(colCanvas)
+	left := base.Foreground(colTitleHi).Bold(true).Render("ATC") +
+		base.Foreground(colTitleNorm).Render("  "+countLabel(len(m.cfg.Sectors), "workspace")+" · "+countLabel(len(m.sessions), "agent"))
+	rem := max(time.Duration(0), m.sweepInterval-m.now.Sub(m.lastSweepAt))
+	right := base.Foreground(colClock).Render(fmt.Sprintf("sweep %02d:%02d", int(rem.Minutes()), int(rem.Seconds())%60))
+	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		left = base.Foreground(colTitleHi).Bold(true).Render("ATC")
+		gap = max(1, w-lipgloss.Width(left)-lipgloss.Width(right))
 	}
-
-	visCols := m.visibleColCount()
-	gapW := 4
-	if visCols <= 1 {
-		gapW = 0
-	}
-	colW := (innerW - gapW*(visCols-1)) / visCols
-	if colW < 20 {
-		colW = 20
-	}
-
-	visRows := m.visibleRowsPerCol()
-	var cols []string
-
-	for i := 0; i < visCols; i++ {
-		ci := m.colOffset + i
-		if ci >= len(m.cfg.Sectors) {
-			break
-		}
-		sec := m.cfg.Sectors[ci]
-		tasks := m.bySector[sec.Name]
-		isColFocus := ci == m.colIdx
-
-		// Column header: strong contrast on active sector (warm surface strip + ▸ + bold amber rule)
-		hdrBg := colCanvas
-		nameColor := lipgloss.Color("#6E6661")
-		cntColor := colDimmer
-		ruleColor := colHairline
-		ruleChar := "─"
-		focusPrefix := ""
-		if isColFocus {
-			hdrBg = lipgloss.Color("#211D1B")
-			nameColor = colTitleFocus
-			cntColor = colTitleDone
-			ruleColor = colAskBar
-			ruleChar = "━"
-			focusPrefix = "▸ "
-		}
-		prefix := ""
-		if i == 0 && m.colOffset > 0 {
-			prefix = "‹ "
-		}
-		suffix := ""
-		if i == visCols-1 && m.colOffset+visCols < len(m.cfg.Sectors) {
-			suffix = " ›"
-		}
-		cntStr := fmt.Sprintf("%d%s", len(tasks), suffix)
-		padL := " "
-		padR := " "
-		if !isColFocus {
-			padL = ""
-			padR = ""
-		}
-		maxNameW := colW - lipgloss.Width(padL) - lipgloss.Width(prefix) - lipgloss.Width(focusPrefix) - lipgloss.Width(cntStr) - lipgloss.Width(padR) - 2
-		secTitle := truncateWidth(sec.Name, maxNameW)
-		hdrLeft := lipgloss.NewStyle().Background(hdrBg).Render(padL) +
-			lipgloss.NewStyle().Foreground(colDim).Background(hdrBg).Render(prefix) +
-			lipgloss.NewStyle().Foreground(colAskBar).Bold(true).Background(hdrBg).Render(focusPrefix) +
-			lipgloss.NewStyle().Foreground(nameColor).Bold(isColFocus).Background(hdrBg).Render(secTitle)
-		hdrRight := lipgloss.NewStyle().Foreground(cntColor).Bold(isColFocus).Background(hdrBg).Render(cntStr) +
-			lipgloss.NewStyle().Background(hdrBg).Render(padR)
-		hdrGap := colW - lipgloss.Width(hdrLeft) - lipgloss.Width(hdrRight)
-		if hdrGap < 1 {
-			hdrGap = 1
-		}
-		hdrLine := hdrLeft + lipgloss.NewStyle().Background(hdrBg).Render(strings.Repeat(" ", hdrGap)) + hdrRight
-		ruleLine := lipgloss.NewStyle().Foreground(ruleColor).Background(colCanvas).Render(strings.Repeat(ruleChar, colW))
-
-		var lines []string
-		lines = append(lines, hdrLine, ruleLine, "")
-
-		if len(tasks) == 0 {
-			if isColFocus {
-				emptyBg := colFocusRunBg
-				bar := lipgloss.NewStyle().Foreground(colAskBar).Background(emptyBg).Render("█")
-				cursor := lipgloss.NewStyle().Background(emptyBg).Render(" ") +
-					lipgloss.NewStyle().Foreground(colAskBar).Bold(true).Background(emptyBg).Render("▸") +
-					lipgloss.NewStyle().Background(emptyBg).Render(" ")
-				txt := lipgloss.NewStyle().Foreground(colTitleHi).Background(emptyBg).Render("empty · press n")
-				rem := colW - lipgloss.Width(bar) - lipgloss.Width(cursor) - lipgloss.Width(txt)
-				if rem < 0 {
-					rem = 0
-				}
-				lines = append(lines, bar+cursor+txt+lipgloss.NewStyle().Background(emptyBg).Render(strings.Repeat(" ", rem)))
-			} else {
-				lines = append(lines, lipgloss.NewStyle().Foreground(colDimmer).Background(colCanvas).Width(colW).Render("│   · empty"))
-			}
-		} else {
-			off := m.rowOffsets[ci]
-			if off > 0 {
-				lines = append(lines, lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).Width(colW).
-					Render(fmt.Sprintf("  ↑ +%d", off)))
-			}
-			end := off + visRows
-			if end > len(tasks) {
-				end = len(tasks)
-			}
-			for ri := off; ri < end; ri++ {
-				focused := isColFocus && ri == m.rowIdx
-				lines = append(lines, m.renderTask(tasks[ri], colW, focused))
-				if ri < end-1 {
-					lines = append(lines, lipgloss.NewStyle().Background(colCanvas).Width(colW).Render(""))
-				}
-			}
-			if rem := len(tasks) - end; rem > 0 {
-				lines = append(lines, lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).Width(colW).
-					Render(fmt.Sprintf("  ↓ +%d", rem)))
-			}
-		}
-
-		colBlock := lipgloss.NewStyle().
-			Width(colW).
-			Height(bodyH).
-			Background(colCanvas).
-			Render(strings.Join(lines, "\n"))
-		cols = append(cols, colBlock)
-		if i < visCols-1 {
-			cols = append(cols, lipgloss.NewStyle().Width(gapW).Height(bodyH).Background(colCanvas).Render(""))
-		}
-	}
-
-	return lipgloss.JoinHorizontal(lipgloss.Top, cols...)
+	return base.MaxWidth(w).Render(left + base.Render(strings.Repeat(" ", gap)) + right)
 }
 
-func (m Model) renderTask(s state.Session, colW int, focused bool) string {
+func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	eff := s.EffectiveState(m.lastSweepAt)
 
-	bg := colCanvas
+	bg := lipgloss.Color("#1C1A19")
 	barChar := "│"
 	barColor := colIdleBar
 	titleColor := colTitleNorm
 	metaColor := colDim
 	cueColor := colFocusRunBar
-	subText := s.Agent
+	subText := "– " + s.Agent
 
 	switch eff {
 	case state.StateWorking:
+		bg = lipgloss.Color("#19212A")
 		barChar = "▎"
 		barColor = colWorkBar
 		titleColor = colWorkTitle
@@ -977,6 +722,7 @@ func (m Model) renderTask(s state.Session, colW int, focused bool) string {
 			metaColor = colWorkBar
 		}
 	case state.StateReadyQuiet:
+		bg = colCanvas
 		barChar = "│"
 		barColor = colReadyQuietBar
 		titleColor = colTitleNorm
@@ -1071,7 +817,7 @@ func (m Model) renderTask(s state.Session, colW int, focused bool) string {
 		cueW = 3
 	}
 
-	contentW := colW - 4 // 1 bar + 3 left prefix ("   " or " ▸ ")
+	contentW := width - 4 // 1 bar + 3 left prefix ("   " or " ▸ ")
 	if contentW < 8 {
 		contentW = 8
 	}
@@ -1139,7 +885,7 @@ func agentIcon(agent string) (string, lipgloss.Color) {
 }
 
 func (m Model) renderCloseDialog(innerW int) string {
-	contentW := innerW - 8 // Border and horizontal padding.
+	contentW := max(1, innerW-8) // Border and horizontal padding.
 	if contentW > 44 {
 		contentW = 44
 	}
@@ -1173,7 +919,7 @@ func (m Model) renderBottomBar(innerW int) string {
 			Width(innerW).Align(lipgloss.Center).Render(prompt)
 	}
 	if m.mode == modeSpawn {
-		sec := m.cfg.Sectors[m.colIdx].Name
+		sec := m.cfg.Sectors[m.workspaceIdx].Name
 		prompt := lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render(fmt.Sprintf("new in %s:  ", sec)) +
 			renderHint("c", "claude") +
 			renderHint("x", "codex") +
@@ -1191,29 +937,21 @@ func (m Model) renderBottomBar(innerW int) string {
 		return lipgloss.NewStyle().Background(colCanvas).Width(innerW).Render(prompt)
 	}
 
-	left := renderHint("hjkl", "move") +
-		renderHint("tab", "sector") +
-		renderHint("enter", "attach") +
-		renderHint("n", "new") +
-		renderHint("N", "add sector") +
-		renderHint("x", "close") +
-		renderHint("q", "quit")
-
-	right := ""
 	if m.statusMsg != "" {
-		right = lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(truncateWidth(m.statusMsg, innerW/2))
+		return lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(truncateWidth(m.statusMsg, innerW))
 	}
-	gap := innerW - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 1 {
-		gap = 1
+	hints := renderHint("Tab", "agents") + renderHint("hjkl", "workspace")
+	if m.cardsFocused {
+		hints = renderHint("Tab", "map") + renderHint("j/k", "agent") + renderHint("Enter", "attach") + renderHint("x", "close")
 	}
-	return left + lipgloss.NewStyle().Background(colCanvas).Render(strings.Repeat(" ", gap)) + right
+	hints += renderHint("n", "new") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
+	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)
 }
 
 func renderHint(key, label string) string {
-	return lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas).Render(key) +
+	return lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render(key) +
 		lipgloss.NewStyle().Background(colCanvas).Render(" ") +
-		lipgloss.NewStyle().Foreground(colDimmer).Background(colCanvas).Render(label) +
+		lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas).Render(label) +
 		lipgloss.NewStyle().Background(colCanvas).Render("   ")
 }
 
