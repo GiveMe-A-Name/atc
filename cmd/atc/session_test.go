@@ -431,6 +431,9 @@ done
 	t.Setenv("SHELL", fakeShell)
 
 	cfgBody := fmt.Sprintf("[agents]\nclaude = './agent'\n[[sectors]]\nname = %q\npath = %q\n", "agent-ws", project)
+	for _, sector := range []string{"tools", "docs", "empty"} {
+		cfgBody += fmt.Sprintf("[[sectors]]\nname = %q\npath = %q\n", sector, project)
+	}
 	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(cfgBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -578,6 +581,17 @@ done
 			t.Fatalf("hook: %v: %s", err, out)
 		}
 	}
+	// These sibling workspace records arrive after attachment. The map uses
+	// the persisted snapshot and must keep the attached session pinned.
+	for _, s := range []state.Session{
+		{ID: "tools-1", Sector: "tools", Agent: "claude", Title: "⚠️⚠️⚠️⚠️⚠️⚠️ First tool"},
+		{ID: "tools-2", Sector: "tools", Agent: "codex", Title: "Second tool"},
+		{ID: "docs-1", Sector: "docs", Agent: "codex", Title: "Write guide"},
+	} {
+		if err := store.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
 	key("unfinished")
 	expect("unfinished")
 	key("\x14")
@@ -585,6 +599,24 @@ done
 	if !strings.Contains(opened, "▸[–]") {
 		t.Fatalf("expected focus on current session: %q", opened)
 	}
+	// From the second column, down preserves the column, then clamps to
+	// the only session in docs. Empty workspaces are selectable as well.
+	key("\x1b[B")
+	if row := ansi.Strip(expect("Second tool")); !strings.Contains(row, "▸ tools") || !strings.Contains(row, "[–]") {
+		t.Fatalf("workspace selection lost position: %q", row)
+	}
+	key("\x1b[B")
+	expect("Write guide")
+	key("\x1b[B")
+	expect("No sessions")
+	key("\x1b[A")
+	expect("Write guide")
+	key("\x1b[A")
+	expect("First tool")
+	key("\x1b[C")
+	expect("Second tool")
+	key("\x1b[A")
+	expect("▸[–]")
 	key("\x1b[D")
 	inspected := ansi.Strip(expect("Concurrent requests share one refresh."))
 	for _, want := range []string{"▸ ✓", "[–]", "✻", "Fix token refresh race", "claude · ready"} {
@@ -600,6 +632,25 @@ done
 	if err != nil || sibling.SeenAfterComplete {
 		t.Fatalf("inspection changed unread state: %+v, %v", sibling, err)
 	}
+
+	// Emoji with variation selectors occupy two screen cells. At this
+	// width the title has to truncate and leave room for the status.
+	if err := pty.Setsize(tty, &pty.Winsize{Rows: 12, Cols: 25}); err != nil {
+		t.Fatal(err)
+	}
+	key("\x14")
+	expect("↑↓ ws")
+	key("\x1b[B")
+	expect("codex · idle")
+	key("\x1b[D")
+	expect("⚠️⚠️…")
+	key("\x14")
+	expect("AGENT-UP:")
+	if err := pty.Setsize(tty, &pty.Winsize{Rows: 35, Cols: 140}); err != nil {
+		t.Fatal(err)
+	}
+	key("ok\r")
+	expect("AGENT-ECHO:ok:")
 
 	// 4. If the agent session ends while the temporary shell is open, exiting
 	// the shell returns cleanly to the board without an error banner.
