@@ -30,6 +30,7 @@ type Session struct {
 	ID                string     `json:"id"`
 	Sector            string     `json:"sector"`
 	Agent             string     `json:"agent"`
+	AgentSessionID    string     `json:"agent_session_id,omitempty"`
 	Title             string     `json:"title"`
 	TitleLocked       bool       `json:"title_locked,omitempty"`
 	RawState          string     `json:"raw_state"`
@@ -40,6 +41,12 @@ type Session struct {
 	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 	SeenAfterComplete bool       `json:"seen_after_complete,omitempty"`
 	LastReply         string     `json:"last_reply,omitempty"`
+}
+
+// IsCleanIdle reports whether the session is already in a clean idle state
+// with no stale status metadata left to clear.
+func (s Session) IsCleanIdle() bool {
+	return s.RawState == StateIdle && s.Reason == "" && s.CompletedAt == nil && !s.SeenAfterComplete && s.LastReply == ""
 }
 
 // State transition methods are the single owner of Session status fields so callers

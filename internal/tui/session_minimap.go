@@ -17,7 +17,6 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/qixuan/atc/internal/state"
-	"github.com/qixuan/atc/internal/zmx"
 )
 
 // sessionMinimap borrows board ordering and marker styles, but owns its cursor.
@@ -107,7 +106,7 @@ func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s.ID == m.current {
 			return m, tea.Quit
 		}
-		cmd, err := zmx.Attach(s.ID)
+		cmd, _, err := m.board.attachOrResumeCmd(s, m.board.cfg.Sectors[m.board.workspaceIdx])
 		if err == nil {
 			m.nextCmd = cmd
 			return m, tea.Quit

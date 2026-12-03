@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -193,7 +192,22 @@ func runList(args []string) error {
 		if err != nil {
 			return err
 		}
-		sessions = slices.DeleteFunc(sessions, func(s state.Session) bool { _, ok := live[s.ID]; return !ok })
+		cfg, err := config.LoadFrom(config.ConfigPath())
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+		filtered := sessions[:0]
+		for _, s := range sessions {
+			if _, ok := live[s.ID]; ok {
+				filtered = append(filtered, s)
+				continue
+			}
+			if _, resumable := cfg.AgentResumeCommand(s.Agent, s.AgentSessionID); resumable {
+				s.SetIdle()
+				filtered = append(filtered, s)
+			}
+		}
+		sessions = filtered
 	}
 	if len(sessions) == 0 {
 		fmt.Println("no active ATC sessions")
@@ -384,8 +398,9 @@ Flags:
 `,
 	"ls": `Usage: atc ls
 
-List active ATC sessions currently alive in zmx along with their sector,
-agent type, title, and effective state.
+List live zmx sessions and resumable offline ATC sessions. Each row shows
+the session ID, sector, agent type, title, and effective state.
+Resumable offline sessions are shown as idle.
 `,
 	"config": `Usage: atc config
 
@@ -406,7 +421,7 @@ Usage:
   atc setup-hooks [--dry-run] [--bin PATH] Install hooks for claude, codex, and agy
   atc hook [--session ID] <agent> <event>  Hook callback invoked by agent CLIs
   atc rename [--session ID] <title>        Rename a running session
-  atc ls                                   List active ATC sessions
+  atc ls                                   List live and resumable ATC sessions
   atc config                               Print config file path (creating starter if needed)
   atc help [command]                       Show help for atc or a specific command
 

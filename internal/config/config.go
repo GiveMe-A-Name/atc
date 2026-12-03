@@ -145,6 +145,32 @@ func (c Config) AgentCommand(agent string) string {
 	return agent
 }
 
+// AgentResumeCommand builds the shell command to resume an existing agent
+// conversation by ID while preserving any configured extra arguments.
+func (c Config) AgentResumeCommand(agent, agentSessionID string) (string, bool) {
+	id := strings.TrimSpace(agentSessionID)
+	if id == "" {
+		return "", false
+	}
+	base := strings.TrimSpace(c.AgentCommand(agent))
+	if base == "" {
+		return "", false
+	}
+	quoted := shellQuote(id)
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "claude", "agy":
+		return base + " --resume " + quoted, true
+	case "codex":
+		return base + " resume " + quoted, true
+	default:
+		return "", false
+	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 var proxyEnvKeys = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 	"http_proxy", "https_proxy", "all_proxy",

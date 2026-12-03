@@ -575,3 +575,69 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		}
 	})
 }
+
+func TestCaptureAgentSessionIDAndCleanExit(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("ATC_SESSION_ID", "")
+
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, agent, event, payload, wantID string
+	}{
+		{"claude session_id", "claude", "UserPromptSubmit", `{"prompt":"work","session_id":"claude-uuid-1"}`, "claude-uuid-1"},
+		{"codex session_id", "codex", "UserPromptSubmit", `{"prompt":"work","session_id":"codex-uuid-1"}`, "codex-uuid-1"},
+		{"agy conversationId", "agy", "PreInvocation", `{"prompt":"work","conversationId":"agy-conv-1"}`, "agy-conv-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "sess-" + tc.agent
+			if err := store.Save(state.Session{ID: id, Agent: tc.agent, RawState: state.StateIdle}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := hooks.Handle(store, tc.agent, tc.event, id, strings.NewReader(tc.payload)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.Load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.AgentSessionID != tc.wantID {
+				t.Fatalf("got AgentSessionID=%q, want %q", got.AgentSessionID, tc.wantID)
+			}
+		})
+	}
+
+	// Subsequent prompts update AgentSessionID (e.g. after /clear or /resume), while
+	// subagent events and invalid whitespace IDs never overwrite the root session ID.
+	if _, err := hooks.Handle(store, "claude", "UserPromptSubmit", "sess-claude", strings.NewReader(`{"prompt":"fresh","session_id":"claude-uuid-2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooks.Handle(store, "claude", "Stop", "sess-claude", strings.NewReader(`{"agent_id":"sub-1","session_id":"sub-uuid"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooks.Handle(store, "claude", "Stop", "sess-claude", strings.NewReader(`{"session_id":"bad id with space"}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Load("sess-claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentSessionID != "claude-uuid-2" {
+		t.Fatalf("expected latest valid root AgentSessionID, got %q", got.AgentSessionID)
+	}
+
+	// Clean exit hook deletes the session record immediately.
+	res, err := hooks.Handle(store, "agy", "exit", "sess-agy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stdout != "{}" {
+		t.Fatalf("expected agy pass-through JSON on exit, got %q", res.Stdout)
+	}
+	if _, err := store.Load("sess-agy"); !os.IsNotExist(err) {
+		t.Fatalf("expected sess-agy removed after exit hook, got err=%v", err)
+	}
+}

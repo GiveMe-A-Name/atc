@@ -156,7 +156,7 @@ func (m Model) Close() {
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		tickCmd(),
-		reconcileCmd(),
+		func() tea.Msg { return reconcileMsg{} },
 		waitWatchCmd(m.watchCh),
 	)
 }
@@ -444,15 +444,11 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		cmd, err := zmx.Attach(s.ID)
+		sec := m.cfg.Sectors[m.workspaceIdx]
+		cmd, shellDir, err := m.attachOrResumeCmd(s, sec)
 		if err != nil {
 			m.statusMsg = err.Error()
 			return m, nil
-		}
-		sec := m.cfg.Sectors[m.workspaceIdx]
-		shellDir := s.Cwd
-		if shellDir == "" {
-			shellDir = sec.Path
 		}
 		return m.attach(s.ID, sec.Name, shellDir, cmd)
 	}
@@ -700,6 +696,40 @@ func (e *sessionExec) Run() error {
 	}
 }
 
+func (m Model) attachOrResumeCmd(s state.Session, sec config.Sector) (*exec.Cmd, string, error) {
+	shellDir := s.Cwd
+	if shellDir == "" {
+		shellDir = sec.Path
+	}
+	cmd, err := zmx.Attach(s.ID)
+	if err == nil {
+		return cmd, shellDir, nil
+	}
+	if !errors.Is(err, zmx.ErrSessionNotFound) {
+		return nil, shellDir, err
+	}
+	resumeCmd, ok := m.cfg.AgentResumeCommand(s.Agent, s.AgentSessionID)
+	if !ok {
+		return nil, shellDir, err
+	}
+	if _, statErr := os.Stat(shellDir); statErr != nil {
+		return nil, shellDir, fmt.Errorf("workspace directory not found: %s", shellDir)
+	}
+	if !s.IsCleanIdle() {
+		if _, updErr := m.store.Update(s.ID, func(cur *state.Session) {
+			cur.SetIdle()
+		}); updErr != nil && !os.IsNotExist(updErr) {
+			return nil, shellDir, updErr
+		}
+	}
+	setEnv, unsetEnv := m.cfg.ResolveAgentEnv(s.Agent)
+	cmd, err = zmx.Start(s.ID, s.Sector, s.Agent, resumeCmd, shellDir, setEnv, unsetEnv)
+	if err != nil {
+		return nil, shellDir, err
+	}
+	return cmd, shellDir, nil
+}
+
 func (m Model) attach(id, sectorName, shellDir string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
 	session := &sessionExec{
 		board:      m,
@@ -826,16 +856,33 @@ func isCtrlSlashUnknownCSI(msg tea.Msg) bool {
 }
 
 func (m *Model) reconcileSessions() {
+	if len(m.sessions) == 0 {
+		return
+	}
 	sessions, err := zmx.List()
 	if err != nil {
 		return
 	}
 
-	// zmx is authoritative for session existence. Agent state comes from hooks.
+	// zmx is authoritative for live PTYs; hooks drive agent state.
+	// Resumable sessions whose zmx daemon disappeared (e.g. after reboot)
+	// stay on the board degraded to idle and resume lazily on attach.
 	changed := false
 	for _, s := range m.sessions {
 		// Another board can observe the record just before zmx starts.
 		if _, exists := sessions[s.ID]; exists || time.Since(s.CreatedAt) <= 5*time.Second {
+			continue
+		}
+		if _, resumable := m.cfg.AgentResumeCommand(s.Agent, s.AgentSessionID); resumable {
+			if !s.IsCleanIdle() {
+				if _, err := m.store.Update(s.ID, func(cur *state.Session) {
+					cur.SetIdle()
+				}); err != nil && !os.IsNotExist(err) {
+					m.statusMsg = err.Error()
+					continue
+				}
+				changed = true
+			}
 			continue
 		}
 		if err := m.store.Delete(s.ID); err != nil {

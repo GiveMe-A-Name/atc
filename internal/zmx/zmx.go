@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,12 +82,24 @@ func Start(id, sector, agent, agentCommand, cwd string, set map[string]string, u
 		shell = "/bin/sh"
 	}
 	// Leave failed output in its PTY until the user acknowledges it.
-	const wrapper = `"$1" -c "$2"
+	// Delete the session record only on a normal exit (or after the user
+	// dismisses a failure prompt), never when terminated by SIGHUP/SIGTERM
+	// during shutdown or daemon teardown so resumable sessions survive reboot.
+	const wrapper = `terminated=0
+trap 'terminated=1' HUP TERM
+"$1" -c "$2"
 rc=$?
-if [ "$rc" -ne 0 ]; then
+if [ "$terminated" -ne 0 ]; then
+    exit "$rc"
+fi
+if [ "$rc" -eq 0 ]; then
+    "$3" hook --session "$ATC_SESSION_ID" "$ATC_AGENT" exit >/dev/null 2>&1
+else
     printf '{"exit_code":%d}\n' "$rc" | "$3" hook --session "$ATC_SESSION_ID" "$ATC_AGENT" err >/dev/null 2>&1
     printf '\n[atc] %s exited (%d) — press Enter to close\n' "$ATC_AGENT" "$rc"
-    read -r _
+    if read -r _; then
+        "$3" hook --session "$ATC_SESSION_ID" "$ATC_AGENT" exit >/dev/null 2>&1
+    fi
 fi`
 	cmd := exec.Command("zmx", "attach", "atc-"+id, "/usr/bin/env", "/bin/sh", "-c", wrapper, "atc", shell, agentCommand, exe)
 	cmd.Dir = cwd
@@ -112,8 +125,13 @@ func Attach(id string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	// get queries just this daemon, even when another session is unresponsive.
+	sockPath := filepath.Join(dir, "atc-"+id)
 	if _, err = run(dir, 2*time.Second, "get", "atc-"+id); err != nil {
-		if _, statErr := os.Stat(filepath.Join(dir, "atc-"+id)); os.IsNotExist(statErr) {
+		if _, statErr := os.Stat(sockPath); os.IsNotExist(statErr) {
+			return nil, fmt.Errorf("%w: %v", ErrSessionNotFound, err)
+		}
+		if isStaleSocket(sockPath) {
+			_ = os.Remove(sockPath)
 			return nil, fmt.Errorf("%w: %v", ErrSessionNotFound, err)
 		}
 		return nil, err
@@ -170,6 +188,9 @@ func List() (map[string]int, error) {
 		}
 		id, ok := strings.CutPrefix(fields[0], "name=atc-")
 		if !ok {
+			continue
+		}
+		if slices.Contains(fields[1:], "status=cleaning up") {
 			continue
 		}
 		pid, _ := strconv.Atoi(strings.TrimPrefix(fields[1], "pid="))
@@ -230,6 +251,15 @@ func matchAncestorPID(startPID int, paneMap map[int]string, getPPID func(int) in
 		pid = next
 	}
 	return ""
+}
+
+func isStaleSocket(path string) bool {
+	conn, err := net.DialTimeout("unix", path, 100*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func parentPID(pid int) int {

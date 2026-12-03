@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/qixuan/atc/internal/state"
 	"github.com/qixuan/atc/internal/zmx"
@@ -41,6 +42,10 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		return res, nil
 	}
 
+	if strings.EqualFold(event, "exit") {
+		return res, store.Delete(sessionID)
+	}
+
 	payload := parseJSON(stdin)
 	switch {
 	case agent == "codex" && strings.EqualFold(event, "PreModelRequest"):
@@ -68,7 +73,13 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		reply = extractReply(payload)
 	}
 
+	agentSessionID := extractAgentSessionID(agent, payload)
+
 	_, err := store.Update(sessionID, func(s *state.Session) {
+		if agentSessionID != "" {
+			s.AgentSessionID = agentSessionID
+		}
+
 		// Update auto-title from the latest substantive user prompt unless manually locked.
 		if !s.TitleLocked {
 			if prompt := extractPrompt(event, payload); prompt != "" {
@@ -261,6 +272,35 @@ func firstString(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func extractAgentSessionID(agent string, payload map[string]any) string {
+	if payload == nil || firstString(payload, "agent_id") != "" {
+		return ""
+	}
+	var raw string
+	switch agent {
+	case "agy":
+		raw = firstString(payload, "conversationId", "conversation_id", "session_id")
+	case "claude", "codex":
+		raw = firstString(payload, "session_id", "sessionId")
+	default:
+		raw = firstString(payload, "session_id", "sessionId", "conversationId", "conversation_id")
+	}
+	return sanitizeSessionID(raw)
+}
+
+func sanitizeSessionID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return s
 }
 
 func extractPrompt(event string, m map[string]any) string {
