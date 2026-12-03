@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -39,7 +40,12 @@ func SetupAll(atcBin string, dryRun bool) ([]SetupReport, error) {
 
 func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 	rep := SetupReport{Target: "claude", Path: path}
-	root := readJSONMap(path)
+	root, err := readJSONMap(path)
+	if err != nil {
+		rep.Status = "error"
+		rep.Details = err.Error()
+		return rep
+	}
 	hooksMap := ensureMap(root, "hooks")
 
 	events := []struct {
@@ -78,7 +84,12 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 
 func setupCodex(path, atcBin string, dryRun bool) SetupReport {
 	rep := SetupReport{Target: "codex", Path: path}
-	root := readJSONMap(path)
+	root, err := readJSONMap(path)
+	if err != nil {
+		rep.Status = "error"
+		rep.Details = err.Error()
+		return rep
+	}
 	hooksMap := ensureMap(root, "hooks")
 
 	events := []struct {
@@ -119,15 +130,21 @@ func setupCodex(path, atcBin string, dryRun bool) SetupReport {
 
 func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 	rep := SetupReport{Target: "agy", Path: path}
-	root := readJSONMap(path)
+	root, err := readJSONMap(path)
+	if err != nil {
+		rep.Status = "error"
+		rep.Details = err.Error()
+		return rep
+	}
 
 	// AGY hooks.json uses top-level named hook specs, e.g. {"atc": { ... }}.
+	quotedBin := quoteBin(atcBin)
 	atcSpec := map[string]any{
 		"enabled": true,
 		"PreInvocation": []any{
 			map[string]any{
 				"type":    "command",
-				"command": fmt.Sprintf("%q hook agy PreInvocation", atcBin),
+				"command": quotedBin + " hook agy PreInvocation",
 			},
 		},
 		"PreToolUse": []any{
@@ -136,7 +153,7 @@ func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 				"hooks": []any{
 					map[string]any{
 						"type":    "command",
-						"command": fmt.Sprintf("%q hook agy PreToolUse", atcBin),
+						"command": quotedBin + " hook agy PreToolUse",
 					},
 				},
 			},
@@ -147,7 +164,7 @@ func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 				"hooks": []any{
 					map[string]any{
 						"type":    "command",
-						"command": fmt.Sprintf("%q hook agy PostToolUse", atcBin),
+						"command": quotedBin + " hook agy PostToolUse",
 					},
 				},
 			},
@@ -155,7 +172,7 @@ func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 		"Stop": []any{
 			map[string]any{
 				"type":    "command",
-				"command": fmt.Sprintf("%q hook agy Stop", atcBin),
+				"command": quotedBin + " hook agy Stop",
 			},
 		},
 	}
@@ -201,15 +218,28 @@ func makeGroupedEntry(matcher, cmd string) map[string]any {
 
 // Match commands written by setup-hooks, including an earlier install of the same binary.
 func installedHookCommand(command, args, atcBin string) bool {
-	oldBin, ok := strings.CutSuffix(command, args)
+	rawBin, ok := strings.CutSuffix(command, args)
 	if !ok {
 		return false
 	}
-	if len(oldBin) >= 2 && oldBin[0] == '\'' && oldBin[len(oldBin)-1] == '\'' {
-		oldBin = strings.ReplaceAll(oldBin[1:len(oldBin)-1], `'\''`, "'")
+	oldBin := rawBin
+	if len(rawBin) >= 2 && rawBin[0] == '\'' && rawBin[len(rawBin)-1] == '\'' {
+		oldBin = strings.ReplaceAll(rawBin[1:len(rawBin)-1], `'\''`, "'")
+		if command != quoteBin(oldBin)+args {
+			return false
+		}
+	} else if len(rawBin) >= 2 && rawBin[0] == '"' && rawBin[len(rawBin)-1] == '"' {
+		// Accept legacy Go-%q double-quoted paths written by older versions of setup-hooks.
+		unquoted, err := strconv.Unquote(rawBin)
+		if err != nil {
+			return false
+		}
+		oldBin = unquoted
+	} else if command != quoteBin(oldBin)+args {
+		return false
 	}
 	name := filepath.Base(oldBin)
-	return (name == "atc" || name == filepath.Base(atcBin)) && command == quoteBin(oldBin)+args
+	return name == "atc" || name == filepath.Base(atcBin)
 }
 
 func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, atcBin, agent string) bool {
@@ -271,16 +301,25 @@ func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, atcBin, agen
 	return true
 }
 
-func readJSONMap(path string) map[string]any {
+func readJSONMap(path string) (map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return map[string]any{}
+		if os.IsNotExist(err) {
+			return map[string]any{}, nil
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return map[string]any{}, nil
 	}
 	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil || m == nil {
-		return map[string]any{}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("invalid JSON in %s: %w", path, err)
 	}
-	return m
+	if m == nil {
+		return nil, fmt.Errorf("expected JSON object in %s", path)
+	}
+	return m, nil
 }
 
 func writeJSONMap(path string, m map[string]any) error {

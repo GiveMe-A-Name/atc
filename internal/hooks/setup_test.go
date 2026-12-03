@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/qixuan/atc/internal/hooks"
@@ -60,5 +62,163 @@ func TestSetupResumedActivityHooksPreservesOtherCommands(t *testing.T) {
 				t.Fatalf("installed %s commands by matcher: got %v, want %v", tc.event, commands, want)
 			}
 		})
+	}
+}
+
+func TestSetupAllIdempotentAndShellSafeAcrossAgents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Pre-populate unrelated settings/hooks in all three configs to ensure non-destructive updates.
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	codexPath := filepath.Join(home, ".codex", "hooks.json")
+	agyPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	for path, content := range map[string]string{
+		claudePath: `{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"local-notifier stop"}]}]}}`,
+		codexPath:  `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"/old/atc\" hook codex Stop"}]}]}}`,
+		agyPath:    `{"other-plugin":{"enabled":true}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	specialBin := "/opt/ATC (beta) $1 & 'dev'/atc"
+
+	// 1. Dry run reports would-update for every target without modifying files on disk.
+	dryReports, err := hooks.SetupAll(specialBin, true)
+	if err != nil {
+		t.Fatalf("SetupAll dryRun: %v", err)
+	}
+	if len(dryReports) != 3 {
+		t.Fatalf("expected 3 setup reports, got %d", len(dryReports))
+	}
+	for _, rep := range dryReports {
+		if rep.Status != "would-update" {
+			t.Fatalf("dryRun %s: got status=%q (%s), want would-update", rep.Target, rep.Status, rep.Details)
+		}
+	}
+
+	// 2. Real install reports installed for every target.
+	installReports, err := hooks.SetupAll(specialBin, false)
+	if err != nil {
+		t.Fatalf("SetupAll install: %v", err)
+	}
+	for _, rep := range installReports {
+		if rep.Status != "installed" {
+			t.Fatalf("install %s: got status=%q (%s), want installed", rep.Target, rep.Status, rep.Details)
+		}
+	}
+
+	// 3. Re-running SetupAll must converge cleanly to up-to-date for all targets.
+	repeatReports, err := hooks.SetupAll(specialBin, false)
+	if err != nil {
+		t.Fatalf("SetupAll repeat: %v", err)
+	}
+	for _, rep := range repeatReports {
+		if rep.Status != "up-to-date" {
+			t.Fatalf("repeat %s: got status=%q (%s), want up-to-date", rep.Target, rep.Status, rep.Details)
+		}
+	}
+
+	// 4. Verify Codex upgraded the legacy double-quoted entry in place instead of duplicating it.
+	codexRaw, err := os.ReadFile(codexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codexCfg struct {
+		Hooks map[string][]struct {
+			Hooks []struct{ Command string }
+		}
+	}
+	if err := json.Unmarshal(codexRaw, &codexCfg); err != nil {
+		t.Fatal(err)
+	}
+	var stopCmds []string
+	for _, g := range codexCfg.Hooks["Stop"] {
+		for _, h := range g.Hooks {
+			stopCmds = append(stopCmds, h.Command)
+		}
+	}
+	if len(stopCmds) != 1 {
+		t.Fatalf("expected legacy double-quoted codex Stop hook to be upgraded in place, got %v", stopCmds)
+	}
+
+	// 5. Verify Claude preserved theme and sibling hook.
+	claudeRaw, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(claudeRaw), `"theme": "dark"`) || !strings.Contains(string(claudeRaw), "local-notifier stop") {
+		t.Fatalf("claude config lost unrelated settings or sibling hook:\n%s", claudeRaw)
+	}
+
+	// 6. Verify AGY preserved sibling plugin and generated POSIX-shell-safe commands (no $1 expansion).
+	agyRaw, err := os.ReadFile(agyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agyCfg map[string]any
+	if err := json.Unmarshal(agyRaw, &agyCfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := agyCfg["other-plugin"]; !ok {
+		t.Fatalf("agy config lost sibling plugin:\n%s", agyRaw)
+	}
+	atcSpec, _ := agyCfg["atc"].(map[string]any)
+	preInv, _ := atcSpec["PreInvocation"].([]any)
+	firstHandler, _ := preInv[0].(map[string]any)
+	agyCmd, _ := firstHandler["command"].(string)
+
+	for _, cmdStr := range []string{stopCmds[0], agyCmd} {
+		// Parse the exact command string under /bin/sh to verify no shell metacharacter or $1 expansion occurs.
+		check := exec.Command("/bin/sh", "-c", "set -- EXPANDED; set -- "+cmdStr+"; printf '%s' \"$1\"")
+		out, err := check.CombinedOutput()
+		if err != nil {
+			t.Fatalf("shell parse failed for %q: %v (%s)", cmdStr, err, out)
+		}
+		if string(out) != specialBin {
+			t.Fatalf("shell parsed binary path %q from %q, want %q", string(out), cmdStr, specialBin)
+		}
+	}
+}
+
+func TestSetupAllRefusesToOverwriteMalformedJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	targets := map[string]string{
+		"claude": filepath.Join(home, ".claude", "settings.json"),
+		"codex":  filepath.Join(home, ".codex", "hooks.json"),
+		"agy":    filepath.Join(home, ".gemini", "config", "hooks.json"),
+	}
+	const broken = `{"hooks": { invalid json`
+	for _, path := range targets {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(broken), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reports, err := hooks.SetupAll("/usr/local/bin/atc", false)
+	if err != nil {
+		t.Fatalf("SetupAll: %v", err)
+	}
+	for _, rep := range reports {
+		if rep.Status != "error" {
+			t.Fatalf("expected error status on malformed JSON for %s, got %q (%s)", rep.Target, rep.Status, rep.Details)
+		}
+		data, err := os.ReadFile(targets[rep.Target])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != broken {
+			t.Fatalf("malformed config for %s was overwritten:\n%s", rep.Target, data)
+		}
 	}
 }
