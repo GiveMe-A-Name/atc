@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -27,8 +29,14 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "-h", "--help", "help":
-		printUsage()
+	case "-h", "--help":
+		writeUsage(os.Stdout)
+	case "help":
+		if err := runHelp(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "atc help: %v\n\n", err)
+			writeUsage(os.Stderr)
+			os.Exit(2)
+		}
 	case "hook":
 		if err := runHook(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "atc hook: %v\n", err)
@@ -45,12 +53,12 @@ func main() {
 			os.Exit(1)
 		}
 	case "ls":
-		if err := runList(); err != nil {
+		if err := runList(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "atc ls: %v\n", err)
 			os.Exit(1)
 		}
 	case "config":
-		if err := runConfig(); err != nil {
+		if err := runConfig(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "atc config: %v\n", err)
 			os.Exit(1)
 		}
@@ -71,7 +79,7 @@ func main() {
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", os.Args[1])
-		printUsage()
+		writeUsage(os.Stderr)
 		os.Exit(2)
 	}
 }
@@ -95,8 +103,13 @@ func runTUI() error {
 
 func runHook(args []string) error {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	sessionID := fs.String("session", "", "explicit ATC session ID (defaults to $ATC_SESSION_ID)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stdout, commandHelp["hook"])
+			return nil
+		}
 		return err
 	}
 	rest := fs.Args()
@@ -116,9 +129,14 @@ func runHook(args []string) error {
 
 func runSetupHooks(args []string) error {
 	fs := flag.NewFlagSet("setup-hooks", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	dryRun := fs.Bool("dry-run", false, "preview changes without writing files")
 	binPath := fs.String("bin", "", "path to atc binary (defaults to current executable)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stdout, commandHelp["setup-hooks"])
+			return nil
+		}
 		return err
 	}
 	reports, err := hooks.SetupAll(*binPath, *dryRun)
@@ -137,8 +155,13 @@ func runSetupHooks(args []string) error {
 
 func runRename(args []string) error {
 	fs := flag.NewFlagSet("rename", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	sessionID := fs.String("session", "", "explicit ATC session ID (defaults to $ATC_SESSION_ID)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stdout, commandHelp["rename"])
+			return nil
+		}
 		return err
 	}
 	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -152,7 +175,11 @@ func runRename(args []string) error {
 	return hooks.Rename(store, *sessionID, title)
 }
 
-func runList() error {
+func runList(args []string) error {
+	if wantsHelp(args) {
+		fmt.Fprint(os.Stdout, commandHelp["ls"])
+		return nil
+	}
 	store, err := state.NewStore(config.StateDir())
 	if err != nil {
 		return err
@@ -183,7 +210,11 @@ func runList() error {
 	return nil
 }
 
-func runConfig() error {
+func runConfig(args []string) error {
+	if wantsHelp(args) {
+		fmt.Fprint(os.Stdout, commandHelp["config"])
+		return nil
+	}
 	_, path, err := config.EnsureAndLoad()
 	if err != nil {
 		return err
@@ -193,6 +224,10 @@ func runConfig() error {
 }
 
 func runAddSector(args []string) error {
+	if wantsHelp(args) {
+		fmt.Fprint(os.Stdout, commandHelp["add"])
+		return nil
+	}
 	_, cfgPath, err := config.EnsureAndLoad()
 	if err != nil {
 		return err
@@ -214,6 +249,10 @@ func runAddSector(args []string) error {
 }
 
 func runRemoveSector(args []string) error {
+	if wantsHelp(args) {
+		fmt.Fprint(os.Stdout, commandHelp["rm"])
+		return nil
+	}
 	if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 		return fmt.Errorf("usage: atc rm <sector-name>")
 	}
@@ -229,6 +268,10 @@ func runRemoveSector(args []string) error {
 }
 
 func runProxy(args []string) error {
+	if wantsHelp(args) {
+		fmt.Fprint(os.Stdout, commandHelp["proxy"])
+		return nil
+	}
 	cfg, cfgPath, err := config.EnsureAndLoad()
 	if err != nil {
 		return err
@@ -263,8 +306,97 @@ func runProxy(args []string) error {
 	return nil
 }
 
-func printUsage() {
-	fmt.Print(`ATC — Agent Traffic Control
+func runHelp(args []string) error {
+	if len(args) == 0 || wantsHelp(args) {
+		writeUsage(os.Stdout)
+		return nil
+	}
+	text, ok := commandHelp[args[0]]
+	if !ok {
+		return fmt.Errorf("unknown command: %s", args[0])
+	}
+	fmt.Fprint(os.Stdout, text)
+	return nil
+}
+
+func wantsHelp(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+var commandHelp = map[string]string{
+	"add": `Usage: atc add [path] [name]
+
+Register a workspace sector in config.toml. Workspaces appear on the board
+in the exact order declared in config.toml.
+
+Arguments:
+  path   Directory path to register (defaults to current directory)
+  name   Optional display alias (defaults to directory basename)
+`,
+	"rm": `Usage: atc rm <name>
+
+Remove a workspace sector from config.toml by its configured name.
+`,
+	"proxy": `Usage:
+  atc proxy
+  atc proxy <claude|codex|agy> <url|direct|clear>
+
+View or configure per-agent proxy settings in config.toml.
+When a proxy is active, NO_PROXY automatically includes localhost, 127.0.0.1, and ::1.
+
+Values:
+  <url>    Proxy URL for the agent (e.g. http://127.0.0.1:7897)
+  direct   Unset proxy environment variables for this agent
+  clear    Remove per-agent override (inherit global or shell proxy)
+`,
+	"setup-hooks": `Usage: atc setup-hooks [--dry-run] [--bin PATH]
+
+Install ATC lifecycle hooks non-destructively for claude, codex, and agy.
+Hooks update agent state, auto-name cards from prompts, and capture reply previews.
+Rerun after upgrading ATC; in Codex, open /hooks to trust newly added hooks.
+
+Flags:
+  --dry-run      Preview hook changes without writing files
+  --bin string   Path to atc binary (defaults to current executable)
+`,
+	"hook": `Usage: atc hook [--session ID] <claude|codex|agy> <event>
+
+Internal hook callback invoked by agent CLIs to report activity, prompts,
+replies, permissions, and errors to ATC.
+
+Flags:
+  --session string   Explicit ATC session ID (defaults to $ATC_SESSION_ID)
+`,
+	"rename": `Usage: atc rename [--session ID] <title>
+
+Override the auto-generated card title for a running ATC session.
+
+Flags:
+  --session string   Explicit ATC session ID (defaults to $ATC_SESSION_ID)
+`,
+	"ls": `Usage: atc ls
+
+List active ATC sessions currently alive in zmx along with their sector,
+agent type, title, and effective state.
+`,
+	"config": `Usage: atc config
+
+Print the path to config.toml, creating a starter config file if it does not exist.
+`,
+}
+
+func writeUsage(w io.Writer) {
+	fmt.Fprint(w, `ATC — Agent Traffic Control
+Attention-first TUI for supervising parallel CLI coding agents (claude, codex, agy)
+in persistent zmx sessions.
 
 Usage:
   atc                                      Launch the full-screen TUI
@@ -274,7 +406,33 @@ Usage:
   atc setup-hooks [--dry-run] [--bin PATH] Install hooks for claude, codex, and agy
   atc hook [--session ID] <agent> <event>  Hook callback invoked by agent CLIs
   atc rename [--session ID] <title>        Rename a running session
-  atc ls                                   List tracked sessions
+  atc ls                                   List active ATC sessions
   atc config                               Print config file path (creating starter if needed)
+  atc help [command]                       Show help for atc or a specific command
+
+TUI Keybindings:
+  Map        hjkl / arrows move · Tab/Shift+Tab cycle · Enter (or j/↓ at bottom) focus cards
+  Cards      j/k / ↑↓ select · Tab/Shift+Tab cycle · Enter attach · Space mark ready as seen
+             Ctrl+\ (or ↑ on first card) return to map
+  Actions    n new agent (1-3 choose, 4/Esc cancel) · x close agent (y confirm, n/Esc cancel)
+             N add workspace · X remove workspace · Ctrl+/ temp $SHELL · q quit
+  Session    Ctrl+\ detach to board · Ctrl+/ temp $SHELL (exit or Ctrl-D returns)
+             Ctrl+T minimap (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+T close)
+
+Status Indicators (hook-driven; zmx tracks liveness):
+  –  idle       Newly opened or inspected
+  ⠋  working    Actively running a turn
+  ✓  ready      Completed; stays dim during sweep countdown, highlights when sweep opens
+  !  confirm    Needs user confirmation (real-time alert, bypasses sweep)
+  ?  perm       Waiting on permission approval (real-time alert, bypasses sweep)
+  ×  err        Error or failed turn (real-time alert, bypasses sweep)
+
+Files & Sessions:
+  Config     ~/.config/atc/config.toml ($XDG_CONFIG_HOME/atc/config.toml)
+  State      ~/.local/state/atc/zmx-sessions ($XDG_STATE_HOME/atc/zmx-sessions)
+  Sessions   Named atc-<id> in zmx; detaching or quitting keeps agents running.
+             Long state paths store sockets in a private per-user /tmp directory.
+
+Run "atc help <command>" or "atc <command> --help" for command-specific details.
 `)
 }
