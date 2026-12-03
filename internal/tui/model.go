@@ -36,7 +36,6 @@ const (
 	colWorkBar   = lipgloss.Color("#5C97C9")
 	colReadyBar  = lipgloss.Color("#63C48A")
 	colReadyMeta = lipgloss.Color("#73BD90")
-	colReadyBg   = lipgloss.Color("#16251D")
 	colAskBar    = lipgloss.Color("#E5A43B")
 	colPermBar   = lipgloss.Color("#B78BFA")
 	colErrBar    = lipgloss.Color("#E05A5A")
@@ -48,12 +47,34 @@ const (
 	colIconCodex  = lipgloss.Color("#D4CFC9")
 	colIconAgy    = lipgloss.Color("#7AA2F7")
 
-	colFocusRunBg   = lipgloss.Color("#332D2A")
+	colFocusIdleBg  = lipgloss.Color("#332D2A")
 	colFocusWorkBg  = lipgloss.Color("#1D2D3B")
 	colFocusReadyBg = lipgloss.Color("#22362B")
 	colFocusAskBg   = lipgloss.Color("#3D2E1B")
 	colFocusPermBg  = lipgloss.Color("#332544")
 	colFocusErrBg   = lipgloss.Color("#422121")
+)
+
+// Dark RGB tints collapse to the same gray when quantized automatically. Pick
+// distinct xterm-256 shades; on 16-color terminals keep the status rail and cursor
+// readable on black rather than putting colored text on its own background hue.
+func cardColor(rgb lipgloss.Color, ansi256, ansi string) lipgloss.CompleteColor {
+	return lipgloss.CompleteColor{TrueColor: string(rgb), ANSI256: ansi256, ANSI: ansi}
+}
+
+type cardTints struct{ normal, focused lipgloss.CompleteColor }
+
+func tintPair(normal, focused lipgloss.Color, normal256, focused256 string) cardTints {
+	return cardTints{cardColor(normal, normal256, "0"), cardColor(focused, focused256, "0")}
+}
+
+var (
+	idleTints  = tintPair("#1C1A19", colFocusIdleBg, "234", "241")
+	workTints  = tintPair("#17232D", colFocusWorkBg, "17", "60")
+	readyTints = tintPair("#16251D", colFocusReadyBg, "22", "65")
+	askTints   = tintPair("#2B2219", colFocusAskBg, "58", "94")
+	permTints  = tintPair("#251D30", colFocusPermBg, "53", "96")
+	errTints   = tintPair("#2D1D1D", colFocusErrBg, "52", "95")
 )
 
 var spinnerFrames = []string{"⠋", "⠙", "⠸", "⠴", "⠦", "⠇"}
@@ -935,88 +956,72 @@ func (m Model) renderTopBar(w int) string {
 }
 
 func (m Model) renderTask(s state.Session, width int, focused bool) string {
-	bg := lipgloss.Color("#1C1A19")
+	status := s.EffectiveState()
+	tints := idleTints
 	barChar := "│"
 	barColor := colIdleBar
-	titleColor := colTitleNorm
-	metaColor := colDim
-	cueColor := colFocusRunBar
+	var titleColor lipgloss.TerminalColor = cardColor(colTitleNorm, "252", "7")
+	var metaColor lipgloss.TerminalColor = cardColor("#948A83", "251", "7")
 	subText := "– " + s.Agent
 
-	switch s.EffectiveState() {
+	switch status {
 	case state.StateWorking:
+		tints = workTints
 		barColor = colWorkBar
 		subText = spinnerFrames[m.spinIdx] + " " + s.Agent
-		if focused {
-			bg = colFocusWorkBg
-			metaColor = colWorkBar
-			cueColor = colWorkBar
-		}
 	case state.StateReady:
 		barChar = "▌"
 		barColor = colReadyBar
 		titleColor = colTitleHi
-		metaColor = colReadyMeta
-		cueColor = colReadyBar
-		bg = colReadyBg
+		metaColor = cardColor(colReadyMeta, "157", "10")
+		tints = readyTints
 		subText = fmt.Sprintf("✓ %s · ready", s.Agent)
 		if s.LastReply != "" {
 			subText += " · " + s.LastReply
 		}
-		if focused {
-			bg = colFocusReadyBg
-			metaColor = colReadyBar
-		}
 	case state.StateAsk:
 		barColor = colAskBar
-		cueColor = colAskBar
+		tints = askTints
 		reason := s.Reason
 		if reason == "" {
 			reason = "confirm"
 		}
 		subText = fmt.Sprintf("! %s · %s", s.Agent, reason)
-		if focused {
-			bg = colFocusAskBg
-			metaColor = colAskBar
-		}
 	case state.StatePerm:
 		barColor = colPermBar
-		cueColor = colPermBar
+		tints = permTints
 		reason := s.Reason
 		if reason == "" {
 			reason = "permission"
 		}
 		subText = fmt.Sprintf("? %s · %s", s.Agent, reason)
-		if focused {
-			bg = colFocusPermBg
-			metaColor = colPermBar
-		}
 	case state.StateErr:
 		barColor = colErrBar
-		cueColor = colErrBar
+		tints = errTints
 		reason := s.Reason
 		if reason == "" {
 			reason = "error"
 		}
 		subText = fmt.Sprintf("× %s · %s", s.Agent, reason)
-		if focused {
-			bg = colFocusErrBg
-			metaColor = colErrBar
-		}
 	default: // idle
 		if s.LastReply != "" {
 			subText += " · " + s.LastReply
 		}
-		if focused {
-			bg = colFocusRunBg
-			barColor = colFocusRunBar
-			metaColor = colFocusMeta
-		}
 	}
 
+	bg := tints.normal
+	var railColor lipgloss.TerminalColor = barColor
 	if focused {
+		bg = tints.focused
 		barChar = "█"
 		titleColor = colTitleFocus
+		// The brighter 256-color backgrounds need a light cursor as well as light text.
+		railColor = cardColor(barColor, "255", "15")
+		metaColor = railColor
+		if status == state.StateIdle {
+			railColor = cardColor(colFocusRunBar, "255", "15")
+			metaColor = cardColor(colFocusMeta, "255", "15")
+		}
 	}
 
 	title := strings.TrimSpace(s.Title)
@@ -1049,11 +1054,11 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	}
 	subStr := truncateWidth(subText, contentW)
 
-	barSeg := lipgloss.NewStyle().Foreground(barColor).Background(bg).Render(barChar)
+	barSeg := lipgloss.NewStyle().Foreground(railColor).Background(bg).Render(barChar)
 	pad1Seg := lipgloss.NewStyle().Background(bg).Render("   ")
 	if focused {
 		pad1Seg = lipgloss.NewStyle().Background(bg).Render(" ") +
-			lipgloss.NewStyle().Foreground(cueColor).Bold(true).Background(bg).Render("▸") +
+			lipgloss.NewStyle().Foreground(railColor).Bold(true).Background(bg).Render("▸") +
 			lipgloss.NewStyle().Background(bg).Render(" ")
 	}
 	pad2Seg := lipgloss.NewStyle().Background(bg).Render("   ")
@@ -1065,7 +1070,7 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	}
 	cueRendered := ""
 	if focused {
-		cueRendered = lipgloss.NewStyle().Foreground(cueColor).Bold(true).Background(bg).Render(" > ")
+		cueRendered = lipgloss.NewStyle().Foreground(railColor).Bold(true).Background(bg).Render(" > ")
 	}
 	line1 := barSeg + pad1Seg + iconSeg + iconSep + tRendered + lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", rightGap)) + cueRendered
 

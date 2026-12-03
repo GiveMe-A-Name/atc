@@ -89,8 +89,8 @@ func TestSpaceMarksCompletedCardSeenAndRetainsReplyPreview(t *testing.T) {
 		t.Fatalf("expected ready+seen with LastReply retained, got %+v", got)
 	}
 	idleView := m.View()
-	if !strings.Contains(idleView, "– agy · 已完成提交并创建 PR #2") {
-		t.Fatalf("expected idle card to retain reply preview:\n%s", idleView)
+	if !strings.Contains(idleView, "█ ▸ ✦ 提交并创建 PR") || !strings.Contains(idleView, "█   – agy · 已完成提交并创建 PR #2") {
+		t.Fatalf("expected idle card to retain focus and reply preview:\n%s", idleView)
 	}
 	if strings.Contains(idleView, "Space seen") || strings.Contains(idleView, "✓ agy") {
 		t.Fatalf("expected seen card to clear ready state and Space seen hint:\n%s", idleView)

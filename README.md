@@ -2,7 +2,7 @@
 
 An attention-first TUI for supervising parallel CLI coding agents (`claude`, `codex`, `agy`) across fixed workspaces in persistent `zmx` sessions.
 
-- **Session status**: Each card’s left bar shows its current status. A new result immediately gives the card a green tint; focusing it deepens the tint without marking it as seen. Press Space on the card, or attach to the session and return to the board, to mark the result as seen and show the card as idle.
+- **Session status**: In truecolor and 256-color terminals, each card’s background shows its status: gray for idle, blue for working, green for an unread result, amber for a question, violet for a permission request, and red for an error. Focus strengthens the tint without changing the status. To mark a result as seen and return the card to gray, press Space on it or return to the board after visiting the session.
 - **Fixed spatial layout**: Workspaces keep their configured order; sessions persist in `zmx` when you detach or quit ATC.
 - **Per-agent proxy isolation**: Route each agent through its own proxy or direct connection without affecting local servers.
 
