@@ -126,8 +126,14 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	um, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 36}) // tall enough to show all 5
 	m = um.(tui.Model)
 
+	m, _ = boardKey(m, `ctrl+\`) // leave every card unfocused
 	vPreSweep := m.View()
-	if !strings.Contains(vPreSweep, "✓ agy") || strings.Contains(vPreSweep, "✓ agy · ready") || strings.Contains(vPreSweep, "1 ready") {
+	for _, want := range []string{"│   ! codex · confirm", "│   ✓ agy", "│   ? claude · permission", "│   × agy · network"} {
+		if !strings.Contains(vPreSweep, want) {
+			t.Fatalf("expected unfocused status line %q before sweep:\n%s", want, vPreSweep)
+		}
+	}
+	if strings.Contains(vPreSweep, "✓ agy · ready") || strings.Contains(vPreSweep, "1 ready") {
 		t.Fatalf("expected quiet ready ('✓ agy' without sweep highlight) before sweep:\n%s", vPreSweep)
 	}
 
@@ -139,7 +145,7 @@ func TestNavigationOverflowAndAutoSweep(t *testing.T) {
 	if strings.Contains(vAfter, "1 ready") || strings.Contains(vAfter, "1 err") {
 		t.Fatalf("top bar still shows status counters:\n%s", vAfter)
 	}
-	for _, want := range []string{"⠙ ! ✓ ? ×", "✓ agy · ready", "? claude · permission", "× agy · network", "█ ▸ ✦ t5", "sweep 20:00"} {
+	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · confirm", "│   ? claude · permission", "│   × agy · network", "sweep 20:00"} {
 		if !strings.Contains(vAfter, want) {
 			t.Fatalf("expected %q in rendered view:\n%s", want, vAfter)
 		}

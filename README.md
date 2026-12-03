@@ -2,7 +2,7 @@
 
 An attention-first TUI for supervising parallel CLI coding agents (`claude`, `codex`, `agy`) across fixed workspaces in persistent `zmx` sessions.
 
-- **Attention-first status**: Hook-driven states separate real-time alerts (`confirm`, `perm`, `err`) from completed turns batched behind a `sweep` timer.
+- **Session status**: Each card’s left bar shows its current status. Only the selected card is highlighted, except when a `sweep` highlights unread completions.
 - **Fixed spatial layout**: Workspaces keep their configured order; sessions persist in `zmx` when you detach or quit ATC.
 - **Per-agent proxy isolation**: Route each agent through its own proxy or direct connection without affecting local servers.
 
