@@ -718,3 +718,283 @@ done
 
 	key("q")
 }
+
+// Exercise reboot survival and lazy resume end-to-end with real zmx sessions:
+//   - Session with captured AgentSessionID survives daemon loss (and stale socket files),
+//     reappears in the same workspace degraded to idle, and lazily resumes on Enter with
+//     the configured extra flags and agent_env.
+//   - Empty session without AgentSessionID is pruned after daemon loss.
+//   - Normal agent exit (exit 0) removes the session record automatically.
+func TestRebootPersistenceAndLazyResumeRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("zmx"); err != nil {
+		t.Skip("requires zmx")
+	}
+	root, err := os.MkdirTemp("/tmp", "atc-resume-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+
+	stateRoot := filepath.Join(root, "state")
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("SHELL", "/bin/sh")
+
+	conf := filepath.Join(root, "atc")
+	if err := os.Mkdir(conf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "resume-ws")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake agent logs its argv and custom env, emits a hook with session_id on fresh start,
+	// and exits cleanly when told "bye".
+	const agent = `#!/bin/sh
+printf '%s|%s\n' "$*" "$CUSTOM_FLAG" >> invocations.log
+if [ "$1" = "--extra-flag" ] && [ "$2" = "--resume" ]; then
+  printf 'RESUMED:%s:%s:%s\n' "$1" "$3" "$CUSTOM_FLAG"
+else
+  echo '{"prompt":"Persist across reboot","session_id":"claude-real-id-42"}' | atc hook claude UserPromptSubmit
+  printf 'FRESH:%s:%s\n' "$1" "$CUSTOM_FLAG"
+fi
+while IFS= read -r line; do
+  if [ "$line" = "bye" ]; then
+    exit 0
+  fi
+  printf 'ECHO:%s\n' "$line"
+done
+`
+	if err := os.WriteFile(filepath.Join(project, "agent"), []byte(agent), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgBody := fmt.Sprintf(
+		"[agents]\nclaude = './agent --extra-flag'\n[agent_env.claude]\nCUSTOM_FLAG = 'preserved-env'\n[[sectors]]\nname = 'resume-ws'\npath = %q\n",
+		project,
+	)
+	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(root, "bin", "atc")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+
+	socketDir := filepath.Join(stateRoot, "atc", "zmx-sessions", "sockets")
+	defer func() {
+		if _, err := os.Lstat(socketDir); os.IsNotExist(err) {
+			return
+		}
+		cleanupCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+		defer done()
+		kill := exec.CommandContext(cleanupCtx, "zmx", "kill", "atc-*")
+		kill.Env = append(os.Environ(), "ZMX_DIR="+socketDir, "ZMX_SESSION_PREFIX=")
+		_ = kill.Run()
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	startTUI := func() (*exec.Cmd, *os.File, func(string) string, func(string), func()) {
+		cmd := exec.CommandContext(ctx, bin)
+		tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 35, Cols: 140})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks := make(chan string, 16)
+		go func() {
+			defer close(chunks)
+			var b [4096]byte
+			for {
+				n, err := tty.Read(b[:])
+				if n > 0 {
+					select {
+					case chunks <- string(b[:n]):
+					case <-ctx.Done():
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		var screen bytes.Buffer
+		expect := func(want string) string {
+			t.Helper()
+			for !strings.Contains(screen.String(), want) {
+				select {
+				case chunk, ok := <-chunks:
+					if !ok {
+						t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
+					}
+					screen.WriteString(chunk)
+				case <-ctx.Done():
+					t.Fatalf("waiting for %q: %s", want, screen.String())
+				}
+			}
+			got := screen.String()
+			screen.Reset()
+			return got
+		}
+		key := func(keys string) {
+			t.Helper()
+			if _, err := tty.WriteString(keys); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stop := func() {
+			tty.Close()
+			_ = cmd.Wait()
+		}
+		return cmd, tty, expect, key, stop
+	}
+
+	// 1. Spawn a Claude session, capture its AgentSessionID, detach, and quit ATC.
+	_, _, expect, key, stop := startTUI()
+	expect("resume-ws")
+	key("n")
+	expect("New agent")
+	key("1")
+	expect("FRESH:--extra-flag:preserved-env")
+	key("\x1c")
+	expect("Persist across reboot")
+	key("q")
+	stop()
+
+	store, err := state.NewStore(filepath.Join(stateRoot, "atc", "zmx-sessions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := store.LoadAll()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("expected 1 persisted session, got %+v (err=%v)", all, err)
+	}
+	sess := all[0]
+	if sess.AgentSessionID != "claude-real-id-42" {
+		t.Fatalf("expected captured AgentSessionID, got %+v", sess)
+	}
+
+	// Also add an older empty session without AgentSessionID to verify post-reboot cleanup.
+	emptySess := state.Session{
+		ID:        "empty001",
+		Sector:    "resume-ws",
+		Agent:     "codex",
+		Title:     "Should vanish",
+		Cwd:       project,
+		CreatedAt: time.Now().Add(-time.Hour),
+		UpdatedAt: time.Now().Add(-time.Hour),
+	}
+	emptySess.SetIdle()
+	if err := store.Save(emptySess); err != nil {
+		t.Fatal(err)
+	}
+	// Age the resumable session past the 5s startup grace window so reconcile runs on it.
+	if _, err := store.Update(sess.ID, func(s *state.Session) {
+		s.CreatedAt = time.Now().Add(-time.Hour)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Simulate reboot: kill all zmx daemons and leave behind a stale Unix socket file
+	//    (as happens on hard power loss when sockets live outside /tmp).
+	killCmd := exec.CommandContext(ctx, "zmx", "kill", "atc-*")
+	killCmd.Env = append(os.Environ(), "ZMX_DIR="+socketDir, "ZMX_SESSION_PREFIX=")
+	if out, err := killCmd.CombinedOutput(); err != nil {
+		t.Fatalf("zmx kill: %v: %s", err, out)
+	}
+	for {
+		matches, _ := filepath.Glob(filepath.Join(socketDir, "atc-*"))
+		if len(matches) == 0 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("zmx socket did not disappear after kill")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	leaveStaleSocket := func(path string) {
+		t.Helper()
+		l, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.(*net.UnixListener).SetUnlinkOnClose(false)
+		l.Close()
+	}
+	staleSock := filepath.Join(socketDir, "atc-"+sess.ID)
+	leaveStaleSocket(staleSock)
+
+	// `atc ls` should show the resumable session degraded to idle and omit the empty one.
+	lsOut, err := exec.CommandContext(ctx, bin, "ls").CombinedOutput()
+	if err != nil {
+		t.Fatalf("atc ls: %v: %s", err, lsOut)
+	}
+	lsText := string(lsOut)
+	if !strings.Contains(lsText, "Persist across reboot") || !strings.Contains(lsText, "idle") {
+		t.Fatalf("expected resumable session as idle in `atc ls`, got:\n%s", lsText)
+	}
+	if strings.Contains(lsText, "Should vanish") {
+		t.Fatalf("expected empty session omitted from `atc ls`, got:\n%s", lsText)
+	}
+
+	// Re-create stale socket (since `zmx list` inside `atc ls` cleaned the first one)
+	// so we also exercise stale-socket handling directly inside the TUI.
+	leaveStaleSocket(staleSock)
+
+	// 3. Relaunch ATC: resumable session stays degraded to idle; empty session is pruned;
+	//    no agent process is spawned until Enter (lazy resume).
+	_, _, expect2, key2, stop2 := startTUI()
+	expect2("Persist across reboot")
+	var afterReconcile state.Session
+	for {
+		_, emptyErr := store.Load("empty001")
+		cur, loadErr := store.Load(sess.ID)
+		if os.IsNotExist(emptyErr) && loadErr == nil && cur.IsCleanIdle() {
+			afterReconcile = cur
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("reconcile did not finish after reboot: emptyErr=%v loadErr=%v cur=%+v", emptyErr, loadErr, cur)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if afterReconcile.AgentSessionID != "claude-real-id-42" {
+		t.Fatalf("expected AgentSessionID preserved, got %+v", afterReconcile)
+	}
+	// Verify lazy resume: still only 1 agent invocation so far.
+	invBefore, err := os.ReadFile(filepath.Join(project, "invocations.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.Split(strings.TrimSpace(string(invBefore)), "\n")) != 1 {
+		t.Fatalf("expected lazy resume (no spawn before Enter), got invocations:\n%s", invBefore)
+	}
+
+	// 4. Press Enter to focus card, then Enter again to lazily resume with --extra-flag + --resume + env.
+	key2("\r")
+	expect2(`Ctrl+\`)
+	key2("\r")
+	expect2("RESUMED:--extra-flag:claude-real-id-42:preserved-env")
+	key2("ping\r")
+	expect2("ECHO:ping")
+
+	// 5. Normal exit (`bye` -> exit 0) removes the session record automatically.
+	key2("bye\r")
+	expect2("0 agents")
+	for {
+		if _, err := store.Load(sess.ID); os.IsNotExist(err) {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("session record was not deleted after normal agent exit")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	key2("q")
+	stop2()
+}

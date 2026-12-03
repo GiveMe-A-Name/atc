@@ -103,3 +103,35 @@ func TestPerAgentProxyResolutionAndPersistence(t *testing.T) {
 		t.Fatalf("expected codex to inherit shell proxy, got %+v", setCodex)
 	}
 }
+
+func TestAgentResumeCommand(t *testing.T) {
+	cfg := config.Config{
+		Agents: map[string]string{
+			"claude": "claude --model opus",
+			"codex":  "codex --no-daemon -m o3",
+			"agy":    "agy --effort high",
+			"custom": "my-agent --flag",
+		},
+	}
+
+	cases := []struct {
+		agent, id string
+		want      string
+		wantOK    bool
+	}{
+		{"claude", "ec33ebf9-0cba-4100-8142-c61503f6c587", "claude --model opus --resume 'ec33ebf9-0cba-4100-8142-c61503f6c587'", true},
+		{"codex", "0195f3c8-1234-7000-8000-abcdef012345", "codex --no-daemon -m o3 resume '0195f3c8-1234-7000-8000-abcdef012345'", true},
+		{"agy", "844f55b8-a016-4906-8845-9576327f9dfd", "agy --effort high --resume '844f55b8-a016-4906-8845-9576327f9dfd'", true},
+		{"claude", "id'with'quote", "claude --model opus --resume 'id'\\''with'\\''quote'", true},
+		{"claude", "", "", false},
+		{"codex", "   ", "", false},
+		{"custom", "some-id", "", false},
+	}
+
+	for _, tc := range cases {
+		got, ok := cfg.AgentResumeCommand(tc.agent, tc.id)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("AgentResumeCommand(%q, %q) = (%q, %v), want (%q, %v)", tc.agent, tc.id, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -193,7 +192,22 @@ func runList(args []string) error {
 		if err != nil {
 			return err
 		}
-		sessions = slices.DeleteFunc(sessions, func(s state.Session) bool { _, ok := live[s.ID]; return !ok })
+		cfg, err := config.LoadFrom(config.ConfigPath())
+		if err != nil {
+			cfg = config.DefaultConfig()
+		}
+		filtered := sessions[:0]
+		for _, s := range sessions {
+			if _, ok := live[s.ID]; ok {
+				filtered = append(filtered, s)
+				continue
+			}
+			if _, resumable := cfg.AgentResumeCommand(s.Agent, s.AgentSessionID); resumable {
+				s.SetIdle()
+				filtered = append(filtered, s)
+			}
+		}
+		sessions = filtered
 	}
 	if len(sessions) == 0 {
 		fmt.Println("no active ATC sessions")
