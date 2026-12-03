@@ -9,7 +9,7 @@ An attention-first, borderless TUI for supervising parallel CLI coding agents (`
   - `working`: soft steel-blue (`▎`) + subtle spinner (`⠋`) — actively running a turn
   - `ready` (two-stage): finishes quietly with a dim green hairline (`│ ✓ agent`, no spinner, no background) during the `sweep` countdown, then batch-lifts into highlighted sage green (`▌ ✓ agent · ready` + faint green surface) when `sweep` opens; returns to `idle` once inspected
   - `confirm` (amber `▌`), `perm` (warm violet `▌`), `err` (coral red `▌`) — real-time alerts bypassing `sweep`
-- **Workspace minimap**: Each workspace shows its agents in creation order. A spinner means working, `–` idle, `!` confirm, `?` permission, and `×` error. A dim `✓` lights up green at the next sweep and stays lit until the agent is inspected. The selected workspace’s cards fill the width below the map.
+- **Workspace minimap**: Each workspace shows its agents in creation order. A spinner means working, `–` idle, `!` confirm, `?` permission, and `×` error. A dim `✓` lights up green at the next sweep and stays lit until the agent is inspected or resumes work. A main session that resumes replaces its checkmark with a spinner immediately, even during the countdown. The selected workspace’s cards fill the width below the map.
 - **Fixed Spatial Memory**: Workspaces keep the exact order declared in `~/.config/atc/config.toml` (manage via `atc add` / `atc rm` or `N` / `X` inside the TUI); tasks never jump positions on state changes.
 - **Per-Agent Proxy Isolation**: Configure independent proxies per agent via `atc proxy <claude|codex|agy> <url|direct|clear>` with automatic `NO_PROXY=localhost,127.0.0.1,::1` protection.
 - **Keyboard navigation**. `Tab` and `Shift+Tab` cycle forward and backward within the focused area, wrapping at either end.
@@ -35,4 +35,4 @@ go build -o atc ./cmd/atc
 ./atc                                   # launch TUI
 ```
 
-> Note: After installing Codex hooks, run `/hooks` once inside `codex` to trust them.
+> Note: After upgrading ATC, rerun `./atc setup-hooks` to register new events. Open `/hooks` inside Codex to trust the new hooks.

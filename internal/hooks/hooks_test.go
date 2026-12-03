@@ -207,3 +207,40 @@ func TestLatestSubstantivePromptTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, event, payload, want string
+	}{
+		{"codex child agent", "codex", "PreModelRequest", `{"agent_id":"worker","kind":"sampling"}`, state.StateReady},
+		{"codex child thread", "codex", "PreModelRequest", `{"thread_id":"child","session_id":"root","kind":"sampling"}`, state.StateReady},
+		{"codex background compaction", "codex", "PreModelRequest", `{"kind":"background_compaction"}`, state.StateReady},
+		{"codex late tool result", "codex", "PostToolUse", `{"tool_name":"Bash"}`, state.StateReady},
+		{"claude subagent", "claude", "PreToolUse", `{"agent_id":"child","tool_name":"Read"}`, state.StateReady},
+		{"claude running task", "claude", "Stop", `{"background_tasks":[{"type":"shell","status":"running"}]}`, state.StateWorking},
+		{"claude scheduled wakeup", "claude", "Stop", `{"background_tasks":[],"session_crons":[{"recurring":true}]}`, state.StateReady},
+		{"claude failed with a running task", "claude", "Stop", `{"error":"timeout","background_tasks":[{"status":"running"}]}`, state.StateErr},
+		{"agy late tool result", "agy", "PostToolUse", `{"toolCall":{"name":"run_command"}}`, state.StateReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := state.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			if err := store.Save(state.Session{ID: "s1", Agent: tc.agent, RawState: state.StateReady, CompletedAt: &start}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := hooks.Handle(store, tc.agent, tc.event, "s1", strings.NewReader(tc.payload)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.Load("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.RawState != tc.want || (tc.want == state.StateWorking && got.CompletedAt != nil) {
+				t.Fatalf("after %s: state=%s completed=%v, want %s", tc.event, got.RawState, got.CompletedAt, tc.want)
+			}
+		})
+	}
+}
