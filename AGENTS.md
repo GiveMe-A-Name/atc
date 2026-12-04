@@ -6,6 +6,12 @@ Assume I haven't followed your work. Tell me in plain language how the result co
 
 If you skipped an important check, a check failed, or the result depends on an assumption you haven't confirmed, name it and explain what it leaves uncertain. If you need me to make a decision, ask me directly. If one sentence is enough, use it instead of a list.
 
+## Filing a requirement
+
+When asked to file a requirement, turn the request into a one-line English title and fill in the [requirement template](.github/ISSUE_TEMPLATE/requirement.md) in English. A request to file is not approval to implement. Keep the decision pending unless a human explicitly approves the work; do not invent acceptance criteria to make an idea look ready.
+
+Search existing issues first (`gh issue list --state all --search "<keywords>"`). If an issue already covers the request, return its URL. Otherwise, from this repository, pass the filled Markdown body (without front matter or template comments) on stdin to `gh issue create --title "<title>" --body-file -` and return the new issue URL. If asked only for a draft, do not publish it.
+
 ## Rule Table
 
 Tests in this repository verify **external user-facing behavior** (CLI commands, TUI keystrokes + rendered `View()`, hook contracts, real `zmx` interaction), not internal helper functions or styling implementation details.
