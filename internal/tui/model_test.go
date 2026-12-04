@@ -284,6 +284,14 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 			t.Fatalf("workspace %q missing on map:\n%s", sector.Name, view)
 		}
 	}
+	for _, step := range []struct{ key, focus string }{
+		{"9", "▸ worker"}, {"tab", "▸ cli"}, {"2", "▸ api"},
+	} {
+		m, _ = boardKey(m, step.key)
+		if view := m.View(); !strings.Contains(view, step.focus) {
+			t.Fatalf("after %q expected %q:\n%s", step.key, step.focus, view)
+		}
+	}
 	m, _ = boardKey(m, "j")
 	if !strings.Contains(m.View(), "▸ mobile") {
 		t.Fatal("expected mobile directly below api in four-column map")
@@ -350,6 +358,11 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 		{"k", "█ ▸ ◈ first"}, {"k", "▸ beta"},
 		{"h", "▸ alpha"}, {"j", "▸ epsilon"}, {"j", "█ ▸ ◈ last-row"},
 		{"tab", "█ ▸ ◈ last-row"}, {`ctrl+\`, "▸ epsilon"},
+		{"2", "▸ beta"}, {"9", "▸ epsilon"}, // map focus, including a jump past the end
+		{"2", "▸ beta"}, {"enter", "█ ▸ ◈ first"}, {"j", "█ ▸ ◈ second"},
+		{"2", "█ ▸ ◈ first"}, {"9", "█ ▸ ◈ last-row"}, // first card, even on a repeated workspace
+		{"3", "▸ gamma"}, // an empty target returns focus to the map
+		{"1", "▸ alpha"}, {"5", "▸ epsilon"},
 	} {
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, step.key)
