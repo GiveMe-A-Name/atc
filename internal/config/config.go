@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/qixuan/atc/internal/atomicfile"
 )
 
 type Sector struct {
@@ -349,11 +351,7 @@ func Save(path string, cfg Config) error {
 		fmt.Fprintf(&b, "name = %q\n", s.Name)
 		fmt.Fprintf(&b, "path = %q\n", s.Path)
 	}
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.Write(path, []byte(b.String()), 0o644)
 }
 
 func WriteStarter(path string, cfg Config) error {
