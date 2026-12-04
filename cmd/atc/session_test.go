@@ -331,11 +331,13 @@ done
 		t.Fatalf("expected board header with 0 agents after return: %q", after)
 	}
 
-	// CSI u Ctrl+/ on the board should also open the temporary shell.
-	key("\x1b[47;5u")
-	expect("SHELL-READY:" + realProject + "|shell-ws||")
-	key("exit1\r")
-	expect("quit")
+	// Kitty and xterm Ctrl+/ both open the shell, including with lock keys active.
+	for _, shortcut := range []string{"\x1b[47;5u", "\x1b[27;197;47~"} {
+		key(shortcut)
+		expect("SHELL-READY:" + realProject + "|shell-ws||")
+		key("exit1\r")
+		expect("quit")
+	}
 
 	// Opening a temporary shell must not create tracked session records or zmx sockets.
 	records, err := filepath.Glob(filepath.Join(stateRoot, "atc", "zmx-sessions", "*.json"))
