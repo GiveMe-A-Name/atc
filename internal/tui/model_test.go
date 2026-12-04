@@ -354,7 +354,6 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 		{"up", "▸ beta"}, {"j", "█ ▸ ◈ first"},
 		{"shift+tab", "█ ▸ ◈ second"}, {"tab", "█ ▸ ◈ first"},
 		{"tab", "█ ▸ ◈ second"}, {"down", "█ ▸ ◈ second"},
-		{"right", "█ ▸ ◈ second"}, {"left", "█ ▸ ◈ second"},
 		{"k", "█ ▸ ◈ first"}, {"k", "▸ beta"},
 		{"h", "▸ alpha"}, {"j", "▸ epsilon"}, {"j", "█ ▸ ◈ last-row"},
 		{"tab", "█ ▸ ◈ last-row"}, {`ctrl+\`, "▸ epsilon"},
@@ -382,5 +381,38 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 	m, _ = boardKey(m, "tab")
 	if !strings.Contains(m.View(), "▸ alpha") {
 		t.Fatal("Tab did not cycle workspaces after the last card disappeared")
+	}
+}
+
+func TestHorizontalKeysSwitchWorkspacesFromCards(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Sectors: []config.Sector{{Name: "empty"}, {Name: "api"}, {Name: "web"}}}
+	for _, sector := range []string{"api", "web"} {
+		for i := 1; i <= 2; i++ {
+			title := fmt.Sprintf("%s-%d", sector, i)
+			if err := store.Save(state.Session{ID: title, Sector: sector, Agent: "codex", Title: title, CreatedAt: time.Unix(int64(i), 0)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	m := tui.New(cfg, "", store)
+	t.Cleanup(m.Close)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 52, Height: 30}) // web starts a new map row
+	m = updated.(tui.Model)
+	for _, step := range []struct{ key, focus string }{
+		{"2", "▸ api"}, {"enter", "█ ▸ ◈ api-1"}, {"down", "█ ▸ ◈ api-2"},
+		{"right", "█ ▸ ◈ web-1"}, {"down", "█ ▸ ◈ web-2"},
+		{"right", "█ ▸ ◈ web-2"}, // no workspace beyond web
+		{"left", "█ ▸ ◈ api-1"}, {"l", "█ ▸ ◈ web-1"}, {"h", "█ ▸ ◈ api-1"},
+		{"left", "▸ empty"}, {"right", "▸ api"}, // an empty target returns focus to the map
+	} {
+		var cmd tea.Cmd
+		m, cmd = boardKey(m, step.key)
+		if cmd != nil || !strings.Contains(m.View(), step.focus) {
+			t.Fatalf("after %q expected %q without launching an agent:\n%s", step.key, step.focus, m.View())
+		}
 	}
 }

@@ -263,6 +263,14 @@ func (m *Model) cycleSelection(step int) {
 
 func (m *Model) moveCursor(dx, dy int) {
 	if m.cardsFocused {
+		if dx != 0 {
+			target := m.workspaceIdx + dx
+			if target >= 0 && target < len(m.cfg.Sectors) {
+				m.workspaceIdx = target
+				m.focusFirstCard()
+			}
+			return
+		}
 		if dy < 0 && m.agentIdx == 0 {
 			m.cardsFocused = false
 			return
@@ -1266,7 +1274,7 @@ func (m Model) renderBottomBar(innerW int) string {
 	}
 	hints := renderHint("hjkl", "workspace") + renderHint("Enter", "cards") + renderHint("Tab", "next")
 	if m.cardsFocused {
-		hints = renderHint("j/k", "agent") + renderHint(`Ctrl+\`, "map") + renderHint("Tab", "next") + renderHint("Enter", "attach")
+		hints = renderHint("↑↓", "agent") + renderHint("←→", "workspace") + renderHint(`Ctrl+\`, "map") + renderHint("Enter", "attach")
 		if s, ok := m.focusedSession(); ok && s.RawState == state.StateReady && !s.SeenAfterComplete {
 			hints += renderHint("Space", "seen")
 		}
