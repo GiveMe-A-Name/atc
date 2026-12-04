@@ -362,13 +362,17 @@ func (m *Model) focusByID(id string) {
 }
 
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+	switch key := msg.String(); key {
 	case "q", "ctrl+c":
 		if m.cancel != nil {
 			m.cancel()
 		}
 		return m, tea.Quit
 
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		m.workspaceIdx = int(key[0] - '1')
+		m.agentIdx = 0
+		m.clampCursor()
 	case "h", "left":
 		m.moveCursor(-1, 0)
 	case "l", "right":

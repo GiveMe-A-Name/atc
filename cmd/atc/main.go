@@ -424,6 +424,7 @@ Usage:
   atc help [command]                       Show help for atc or a specific command
 
 TUI Keybindings:
+  Board      1-9 select a workspace in configured order (past the end selects the last one)
   Map        hjkl / arrows move · Tab/Shift+Tab cycle · Enter (or j/↓ at bottom) focus cards
   Cards      j/k / ↑↓ select · Tab/Shift+Tab cycle · Enter attach · Space mark ready as seen
              Ctrl+\ (or ↑ on first card) return to map
