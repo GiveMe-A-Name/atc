@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,37 +18,48 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/qixuan/atc/internal/state"
+	"github.com/qixuan/atc/internal/termkey"
+)
+
+const sessionMapWidth = 63 // includes the border
+
+var (
+	colMapCanvas = cardColor("#242220", "235", "0")
+	colMapFocus  = cardColor("#2F2C29", "236", "0")
+	colMapMarker = cardColor("#3E3935", "238", "8")
+	colMapDetail = cardColor("#36312C", "237", "0")
+	colMapRail   = cardColor("#BB9C76", "180", "11")
 )
 
 // sessionMinimap borrows board ordering and marker styles, but owns its cursor.
-// Nothing in the snapshot is written back when the user inspects a marker.
+// Inspecting a marker is a read-only operation.
 type sessionMinimap struct {
 	board         Model
 	current       string
-	currentLabel  string
-	agentCount    int
 	nextCmd       *exec.Cmd
 	attachError   string
 	paintErr      error
+	lastPanel     string
 	out           io.Writer
 	width, height int
 }
 
 func (e *sessionExec) showMinimap() error {
 	m := sessionMinimap{board: e.board, current: e.sessionID, out: e.stdout}
-	sessions, err := m.board.store.LoadAll()
-	if err != nil {
-		return err
-	}
-	m.board.setSessions(sessions)
-	for i := range m.board.cfg.Sectors {
-		m.agentCount += len(m.board.sectorTasks(i))
+	if err := m.board.reloadSessions(); err != nil {
+		if !errors.Is(err, state.ErrSnapshotBusy) {
+			return err
+		}
+		// The subscription will retry on the next tick. Start with the
+		// durable records if writes kept overtaking its opening snapshot.
+		sessions, err := m.board.store.LoadAll()
+		if err != nil {
+			return err
+		}
+		m.board.setSessions(sessions)
 	}
 	m.board.focusByID(m.current)
 	visited, _ := m.board.focusedSession()
-	if visited.ID == m.current {
-		m.currentLabel = fmt.Sprintf("%s #%d", mapText(visited.Sector), m.board.agentIdx+1)
-	}
 	m.width, m.height = m.board.width, m.board.height
 	if f, ok := e.stdin.(term.File); ok {
 		if w, h, err := term.GetSize(f.Fd()); err == nil {
@@ -59,15 +72,16 @@ func (e *sessionExec) showMinimap() error {
 
 	// The proxy still owns raw mode. Borrow only key decoding from Bubble Tea;
 	// its regular renderer would repaint the agent's frozen background.
-	// A resize dismisses the snapshot so zmx repaints at the new dimensions.
+	// A resize dismisses the map so zmx repaints at the new dimensions.
+	// Request distinct Ctrl+; events while the map owns keyboard input.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGWINCH)
 	defer stop()
-	fmt.Fprint(m.out, "\x1b[>0u\x1b[?25l\x1b[0m")
+	fmt.Fprint(m.out, "\x1b[>1u\x1b[?25l\x1b[0m")
 	defer fmt.Fprint(m.out, "\x1b[<u\x1b[0m\x1b[?25h\x1b[2J\x1b[H")
 	if err := m.paint(); err != nil {
 		return err
 	}
-	_, err = tea.NewProgram(&m, tea.WithInput(e.stdin), tea.WithOutput(m.out), tea.WithContext(ctx), tea.WithoutRenderer()).Run()
+	_, err := tea.NewProgram(&m, tea.WithInput(e.stdin), tea.WithOutput(m.out), tea.WithContext(ctx), tea.WithoutRenderer()).Run()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -88,10 +102,32 @@ func (e *sessionExec) showMinimap() error {
 	return m.paintErr
 }
 
-func (m *sessionMinimap) Init() tea.Cmd { return nil }
+func (m *sessionMinimap) Init() tea.Cmd { return tickCmd() }
+
 func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.nextCmd != nil {
+		return m, nil
+	}
+	if _, ok := msg.(TickMsg); ok {
+		m.board.spinIdx = (m.board.spinIdx + 1) % len(spinnerFrames)
+		if m.board.updates.sub == nil {
+			_ = m.board.reloadSessions()
+		} else {
+			// The board event loop is suspended during the attach. Its
+			// subscription can keep supplying hook updates to the map.
+			m.board.readSessionChanges()
+		}
+		return m, m.redraw(tickCmd())
+	}
+	if seq := unknownCSI(msg); seq != nil {
+		key, event := termkey.DecodeCtrlCSI(seq)
+		if termkey.IsEscapeCSI(seq) || event == termkey.Press && (key == ';' || key == 'c') {
+			return m, tea.Quit
+		}
+		return m, nil
+	}
 	key, ok := msg.(tea.KeyMsg)
-	if !ok || m.nextCmd != nil {
+	if !ok {
 		return m, nil
 	}
 	m.attachError = ""
@@ -110,7 +146,7 @@ func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.attachError = "Cannot attach: " + mapText(err.Error())
-	case "esc", "ctrl+t", "ctrl+c":
+	case "esc", "ctrl+c":
 		return m, tea.Quit
 	case "up", "k":
 		m.board.workspaceIdx--
@@ -124,10 +160,14 @@ func (m *sessionMinimap) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.board.clampCursor()
+	return m, m.redraw(nil)
+}
+
+func (m *sessionMinimap) redraw(next tea.Cmd) tea.Cmd {
 	if m.paintErr = m.paint(); m.paintErr != nil {
-		return m, tea.Quit
+		return tea.Quit
 	}
-	return m, nil
+	return next
 }
 
 func (m *sessionMinimap) stepSession(step int) {
@@ -137,7 +177,12 @@ func (m *sessionMinimap) stepSession(step int) {
 }
 
 func (m *sessionMinimap) paint() error {
-	lines := strings.Split(m.panel(), "\n")
+	panel := m.panel()
+	if panel == m.lastPanel {
+		return nil
+	}
+	m.lastPanel = panel
+	lines := strings.Split(panel, "\n")
 	col := max(1, m.width-lipgloss.Width(lines[0])+1)
 	var frame strings.Builder
 	for row, line := range lines {
@@ -161,59 +206,81 @@ func mapText(s string) string {
 func (m *sessionMinimap) View() string { return "" }
 
 func (m *sessionMinimap) panel() string {
-	base := lipgloss.NewStyle()
+	base := lipgloss.NewStyle().Background(colMapCanvas).Foreground(colTitleNorm)
 	if m.width < 14 || m.height < 7 {
-		return base.Render(ansi.Truncate("Ctrl+T map · Esc", m.width, "…"))
+		return base.Render(ansi.Truncate("Ctrl+; map · Esc", m.width, "…"))
 	}
-	w := min(m.width-2, 56)
+	w := min(m.width, sessionMapWidth) - 2
 	count := len(m.board.cfg.Sectors)
-	// Reserve the header, two detail lines, help and the outer border. In
-	// short terminals, omit the separators before hiding workspace rows.
-	showLegend := m.height >= 10 && w >= 32
-	room := m.height - 6
-	if showLegend {
+	// Hold the layout steady as the cursor and preview text change. Reserve
+	// a line for each part of the detail card when the terminal has room.
+	room := m.height - 4 // header, help and border
+	maxDetailRows, workspacePriority := 5, 4
+	if w < 40 {
+		// A narrow card may need a separate line for its update time.
+		maxDetailRows, workspacePriority = 6, 3
+	}
+	detailRows := min(maxDetailRows, max(2, room-min(count, workspacePriority)))
+	showRule := room-detailRows > min(count, 8)
+	if showRule {
 		room--
 	}
-	separated := room >= 2*min(count, 3)-1
-	limit := min(8, room)
-	if separated {
-		limit = min(8, (room+1)/2)
-	}
+	limit := min(8, room-detailRows)
 	start := max(0, m.board.workspaceIdx-limit+1)
 	lines := []string{""}
-	divider := base.Foreground(lipgloss.Color("8")).Render(strings.Repeat("─", w))
 	currentVisible := false
 	for i := start; i < min(count, start+limit); i++ {
-		if separated && i > start {
-			lines = append(lines, divider)
-		}
 		row, visible := m.workspaceRow(i, w, base)
 		lines = append(lines, row)
 		currentVisible = currentVisible || visible
 	}
-	header := countLabel(count, "workspace") + " · " + countLabel(m.agentCount, "agent")
-	if !currentVisible && m.currentLabel != "" {
-		header = "[ ] " + m.currentLabel
+	lines[0] = m.mapHeader(w, base, currentVisible)
+	lines = append(lines, m.detail(w, detailRows, base)...)
+	if showRule {
+		lines = append(lines, base.Foreground(colHairActive).Render(strings.Repeat("─", w)))
 	}
-	lines[0] = base.Bold(true).Render("ATC") + base.Render("  "+ansi.Truncate(header, w-5, "…"))
-	title, reply := m.detail(w, base)
-	hint := "↑↓ workspace   ←→ session   Enter attach   Esc close"
+	hint := "↑↓ workspace  ←→ session  Enter switch  Esc/Ctrl+; close"
 	if w < lipgloss.Width(hint) {
 		hint = "↑↓ ws ←→ Enter Esc"
-	}
-	lines = append(lines, title, reply)
-	if showLegend {
-		lines = append(lines, base.Faint(true).Render("[ ] current session   ▸ inspecting"))
 	}
 	if m.attachError != "" {
 		lines = append(lines, base.Foreground(colErrBar).Render(ansi.Truncate(m.attachError, w, "…")))
 	} else {
-		lines = append(lines, base.Faint(true).Render(ansi.Truncate(hint, w, "…")))
+		lines = append(lines, base.Render(ansi.Truncate(hint, w, "…")))
 	}
 	for i, line := range lines {
 		lines[i] = base.Width(w).MaxWidth(w).MaxHeight(1).Render(line)
 	}
-	return base.Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Render(strings.Join(lines, "\n"))
+	return base.Border(lipgloss.RoundedBorder()).BorderForeground(colDim).
+		BorderBackground(colMapCanvas).Render(strings.Join(lines, "\n"))
+}
+
+func (m *sessionMinimap) mapHeader(w int, base lipgloss.Style, currentVisible bool) string {
+	count := 0
+	var currentLabel string
+	for i := range m.board.cfg.Sectors {
+		tasks := m.board.sectorTasks(i)
+		count += len(tasks)
+		if !currentVisible && currentLabel == "" {
+			for j, s := range tasks {
+				if s.ID == m.current {
+					currentLabel = fmt.Sprintf("[ ] %s #%d", mapText(s.Sector), j+1)
+					break
+				}
+			}
+		}
+	}
+	summary := countLabel(len(m.board.cfg.Sectors), "workspace") + " · " + countLabel(count, "session")
+	if currentLabel != "" {
+		summary = currentLabel
+	}
+	title := "ATC"
+	if w >= 40 {
+		title = "ATC Sessions"
+	}
+	summary = ansi.Truncate(summary, w-len(title)-2, "…")
+	gap := w - len(title) - lipgloss.Width(summary)
+	return base.Foreground(colTitleHi).Bold(true).Render(title) + base.Render(strings.Repeat(" ", gap)+summary)
 }
 
 func (m *sessionMinimap) workspaceRow(i, w int, base lipgloss.Style) (string, bool) {
@@ -221,7 +288,7 @@ func (m *sessionMinimap) workspaceRow(i, w int, base lipgloss.Style) (string, bo
 	row := base
 	prefix := "  "
 	if selected {
-		row = row.Background(colFocusAskBg).Foreground(colTitleFocus)
+		row = row.Background(colMapFocus).Foreground(colTitleFocus)
 		prefix = "▸ "
 	}
 	labelW := min(20, w/3)
@@ -229,7 +296,7 @@ func (m *sessionMinimap) workspaceRow(i, w int, base lipgloss.Style) (string, bo
 	label := row.Width(labelW).Bold(selected).Render(prefix + name)
 	tasks := m.board.sectorTasks(i)
 	if len(tasks) == 0 {
-		return label + row.Width(w-labelW).Faint(true).Render("empty"), false
+		return label + row.Width(w-labelW).Faint(true).Render(" empty"), false
 	}
 	// Keep the inspected (or attached) marker in view for crowded workspaces.
 	at := 0
@@ -263,47 +330,97 @@ func (m *sessionMinimap) workspaceRow(i, w int, base lipgloss.Style) (string, bo
 			l, r = "[", "]"
 			currentVisible = true
 		}
-		symbol, style := m.board.mapMarker(s, row)
+		marker := row
+		cursor := " "
 		if selected && j == m.board.agentIdx {
-			// Inverse video remains visible in monochrome terminals.
-			markers.WriteString(ansi.NewStyle(ansi.ReverseAttr).Styled("▸"+l+symbol+r) + row.Render(" "))
-		} else {
-			markers.WriteString(row.Render(" "+l) + style.Render(symbol) + row.Render(r+" "))
+			marker = row.Background(colMapMarker)
+			cursor = "▸"
 		}
+		symbol, style := m.board.mapMarker(s, marker)
+		markers.WriteString(marker.Render(cursor+l) + style.Render(symbol) + marker.Render(r) + row.Render(" "))
 	}
 	markers.WriteString(row.Render(right + strings.Repeat(" ", w-labelW-2-5*(end-start))))
 	return label + markers.String(), currentVisible
 }
 
-func (m *sessionMinimap) detail(w int, base lipgloss.Style) (string, string) {
-	s, ok := m.board.focusedSession()
-	if !ok {
-		return "▏ No sessions", "▏"
+func (m *sessionMinimap) detail(w, rows int, base lipgloss.Style) []string {
+	card := base.Background(colMapDetail).Foreground(colTitleHi)
+	rail := card.Foreground(colMapRail).Render("▏ ")
+	contentWidth := w - 2
+	lines := make([]string, rows)
+	content := []string{"No sessions"}
+	if s, ok := m.board.focusedSession(); ok {
+		content = m.detailContent(s, contentWidth, rows, card)
 	}
-	status := s.EffectiveState()
-	bg, accent := colFocusIdleBg, colFocusMeta
-	switch status {
-	case state.StateReady:
-		bg, accent = colFocusReadyBg, colReadyBar
-	case state.StateWorking:
-		bg, accent = colFocusWorkBg, colWorkBar
-	case state.StateAsk:
-		bg, accent = colFocusAskBg, colAskBar
-	case state.StatePerm:
-		bg, accent = colFocusPermBg, colPermBar
-	case state.StateErr:
-		bg, accent = colFocusErrBg, colErrBar
+	for i := range lines {
+		var line string
+		if i < len(content) {
+			line = content[i]
+		}
+		lines[i] = rail + card.Width(contentWidth).Render(ansi.Truncate(line, contentWidth, "…"))
 	}
-	card := base.Background(bg).Foreground(colTitleHi)
-	bar := card.Foreground(accent).Render("▌ ")
+	return lines
+}
+
+func (m *sessionMinimap) detailContent(s state.Session, w, rows int, card lipgloss.Style) []string {
+	title := mapText(s.Title)
+	if title == "" {
+		title = "Untitled"
+	}
+	muted := card.Foreground(colFocusMeta)
 	icon, color := agentIcon(s.Agent)
-	meta := ansi.Truncate(mapText(s.Agent)+" · "+status, w-4, "…")
-	name := ansi.Truncate(mapText(s.Title), max(0, w-5-lipgloss.Width(meta)), "…")
-	gap := max(0, w-4-lipgloss.Width(name+meta))
-	title := bar + card.Foreground(color).Render(icon) + ansi.NewStyle(ansi.BoldAttr).Styled(card.Render(" "+name)) + card.Foreground(accent).Render(strings.Repeat(" ", gap)+meta)
-	reply := mapText(s.LastReply)
-	if reply == "" {
-		reply = mapText(s.Reason)
+	meta := card.Foreground(color).Render(icon) + muted.Render(" "+mapText(s.Agent)+" · "+s.EffectiveState())
+	updated := mapUpdatedAt(s.UpdatedAt)
+	gap := w - lipgloss.Width(meta) - len(updated)
+	if updated != "" && gap >= 2 {
+		meta += muted.Render(strings.Repeat(" ", gap) + updated)
+		updated = ""
 	}
-	return title, bar + card.Width(w-2).Render(ansi.Truncate(reply, w-2, "…"))
+	lines := []string{title, meta}
+	cwd := s.Cwd
+	if cwd == "" {
+		cwd = m.board.cfg.Sectors[m.board.workspaceIdx].Path
+	}
+	cwd = mapText(cwd)
+	if overflow := lipgloss.Width(cwd) - w; overflow > 0 {
+		cwd = ansi.TruncateLeft(cwd, overflow+1, "…")
+	}
+	var tail []string
+	for _, note := range []string{cwd, updated} {
+		if note != "" {
+			tail = append(tail, muted.Render(note))
+		}
+	}
+
+	preview := mapText(s.LastReply)
+	if preview == "" {
+		preview = mapText(s.Reason)
+	}
+	if preview != "" && len(lines) < rows {
+		room := min(2, max(1, rows-len(lines)-len(tail)))
+		wrapped := strings.Split(ansi.Wrap(preview, w, ""), "\n")
+		if len(wrapped) > room {
+			wrapped = wrapped[:room]
+			wrapped[room-1] = ansi.Truncate(wrapped[room-1]+"…", w, "…")
+		}
+		lines = append(lines, wrapped...)
+	}
+	return append(lines, tail[:min(len(tail), rows-len(lines))]...)
+}
+
+func mapUpdatedAt(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	elapsed := time.Since(at)
+	switch {
+	case elapsed < time.Minute:
+		return "Updated now"
+	case elapsed < time.Hour:
+		return fmt.Sprintf("Updated %dm ago", elapsed/time.Minute)
+	case elapsed < 24*time.Hour:
+		return fmt.Sprintf("Updated %dh ago", elapsed/time.Hour)
+	default:
+		return fmt.Sprintf("Updated %dd ago", elapsed/(24*time.Hour))
+	}
 }
