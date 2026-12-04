@@ -107,7 +107,7 @@ type ShellDoneMsg struct {
 type deleteDialog struct {
 	heading, name, detail string
 	message, action       string
-	confirmSelected       bool
+	cancelSelected        bool
 	onConfirm             func(*Model)
 }
 
@@ -538,14 +538,14 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleConfirmDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "tab", "shift+tab", "h", "l", "left", "right":
-		m.pendingDelete.confirmSelected = !m.pendingDelete.confirmSelected
+		m.pendingDelete.cancelSelected = !m.pendingDelete.cancelSelected
 		return m, nil
 	case "y", "Y":
-		m.pendingDelete.confirmSelected = true
+		m.pendingDelete.cancelSelected = false
 	case "esc", "n", "N", "q", "ctrl+c":
-		m.pendingDelete.confirmSelected = false
+		m.pendingDelete.cancelSelected = true
 	case "enter":
-		// Enter accepts the selected button; Cancel is selected initially.
+		// Enter accepts the selected button.
 	default:
 		return m, nil
 	}
@@ -553,7 +553,7 @@ func (m Model) handleConfirmDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	dialog := m.pendingDelete
 	m.mode = modeNormal
 	m.pendingDelete = deleteDialog{}
-	if dialog.confirmSelected {
+	if !dialog.cancelSelected {
 		dialog.onConfirm(&m)
 	}
 	return m, nil
@@ -1240,8 +1240,8 @@ func (m Model) renderDeleteDialog(innerW int) string {
 		}
 		return style.Render("[ " + label + " ]")
 	}
-	buttons := row.Render(button("Cancel", !dialog.confirmSelected, colTitleHi) + base.Render("    ") +
-		button(dialog.action, dialog.confirmSelected, colErrBar))
+	buttons := row.Render(button(dialog.action, !dialog.cancelSelected, colErrBar) + base.Render("    ") +
+		button("Cancel", dialog.cancelSelected, colTitleHi))
 	blank := row.Render("")
 	content := lipgloss.JoinVertical(lipgloss.Left, heading, details, blank, warning, blank, buttons)
 	return base.Width(contentW+6).Padding(1, 3).

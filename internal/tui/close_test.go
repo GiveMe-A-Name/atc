@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/state"
@@ -72,8 +73,8 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 		t.Fatalf("session removed before confirmation: %v", err)
 	}
 	assertNoCloseCommand(t, logPath)
-	view := m.View()
-	for _, want := range []string{"Close agent?", "task-first", "codex · first", "The agent process will stop.", "[ Cancel ]", "[ Close ]", "Esc/n"} {
+	view := strings.Join(strings.Fields(ansi.Strip(m.View())), " ")
+	for _, want := range []string{"Close agent?", "task-first", "codex · first", "The agent process will stop.", "[ Close ] [ Cancel ]", "Esc/n"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected %q in confirmation dialog:\n%s", want, view)
 		}
@@ -98,8 +99,9 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 
 func TestCloseAgentCancellation(t *testing.T) {
 	for _, keys := range [][]string{
-		{"esc"}, {"n"}, {"N"}, {"q"}, {"ctrl+c"}, {"enter"},
-		{"tab", "esc"}, {"tab", "n"}, {"tab", "tab", "enter"},
+		{"esc"}, {"n"}, {"N"}, {"q"}, {"ctrl+c"}, {"tab", "esc"}, {"tab", "n"},
+		{"tab", "enter"}, {"shift+tab", "enter"}, {"h", "enter"}, {"l", "enter"},
+		{"left", "enter"}, {"right", "enter"},
 	} {
 		t.Run(strings.Join(keys, "+"), func(t *testing.T) {
 			m, store, logPath := newCloseTestModel(t)
@@ -124,8 +126,7 @@ func TestCloseAgentCancellation(t *testing.T) {
 
 func TestCloseAgentConfirmation(t *testing.T) {
 	for _, keys := range [][]string{
-		{"y"}, {"Y"}, {"tab", "enter"}, {"shift+tab", "enter"},
-		{"h", "enter"}, {"l", "enter"}, {"left", "enter"}, {"right", "enter"},
+		{"enter"}, {"y"}, {"Y"}, {"tab", "y"}, {"tab", "tab", "enter"}, {"right", "left", "enter"},
 	} {
 		t.Run(strings.Join(keys, "+"), func(t *testing.T) {
 			m, store, logPath := newCloseTestModel(t)
@@ -258,18 +259,21 @@ func TestRemoveWorkspaceConfirmation(t *testing.T) {
 	if !strings.Contains(m.View(), "▸ target") {
 		t.Fatalf("old X binding acted on target:\n%s", m.View())
 	}
-	for _, cancel := range []string{"enter", "esc", "n"} {
+	for _, keys := range [][]string{{"right", "enter"}, {"esc"}, {"n"}} {
 		m, _ = boardKey(m, "D")
 		m, _ = boardKey(m, "D")
-		for _, want := range []string{"Remove workspace?", "target", "[ Cancel ]", "[ Remove ]"} {
-			if !strings.Contains(m.View(), want) {
+		view := strings.Join(strings.Fields(ansi.Strip(m.View())), " ")
+		for _, want := range []string{"Remove workspace?", "target", "[ Remove ] [ Cancel ]"} {
+			if !strings.Contains(view, want) {
 				t.Fatalf("missing %q in removal dialog:\n%s", want, m.View())
 			}
 		}
 		assertSectors(cfg.Sectors)
-		m, _ = boardKey(m, cancel)
+		for _, key := range keys {
+			m, _ = boardKey(m, key)
+		}
 		if !strings.Contains(m.View(), "▸ target") {
-			t.Fatalf("%q did not return to the selected workspace:\n%s", cancel, m.View())
+			t.Fatalf("%v did not return to the selected workspace:\n%s", keys, m.View())
 		}
 		assertSectors(cfg.Sectors)
 	}
@@ -295,7 +299,6 @@ func TestRemoveWorkspaceConfirmation(t *testing.T) {
 	updated, _ := m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
 	m, _ = boardKey(m, "D")
-	m, _ = boardKey(m, "tab")
 	m, _ = boardKey(m, "enter")
 	assertSectors(cfg.Sectors[:1])
 	if !strings.Contains(m.View(), "▸ keep") {
