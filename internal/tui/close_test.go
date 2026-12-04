@@ -335,3 +335,34 @@ func TestRemoveWorkspaceKeepsReplacement(t *testing.T) {
 		t.Fatalf("expected the board to explain the stale confirmation:\n%s", m.View())
 	}
 }
+
+func TestFailedWorkspaceRemovalKeepsRegistration(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires ordinary directory permissions")
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	cfg := config.Config{Sectors: []config.Sector{{Name: "keep-me", Path: t.TempDir()}}}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	board := tui.New(cfg, cfgPath, store)
+	defer board.Close()
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0755) })
+	board, _ = boardKey(board, "D")
+	board, _ = boardKey(board, "y")
+	if !strings.Contains(board.View(), "▸ keep-me") {
+		t.Fatalf("registration disappeared after save failed:\n%s", board.View())
+	}
+	saved, err := config.LoadFrom(cfgPath)
+	if err != nil || !slices.Equal(saved.Sectors, cfg.Sectors) {
+		t.Fatalf("saved registrations: %+v, %v", saved.Sectors, err)
+	}
+}
