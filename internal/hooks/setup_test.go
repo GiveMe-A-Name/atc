@@ -17,8 +17,13 @@ func TestSetupActivityHooksPreservesOtherCommands(t *testing.T) {
 	for _, tc := range []struct{ agent, path, event, matcher string }{
 		{"claude", ".claude/settings.json", "PreToolUse", ""},
 		{"claude", ".claude/settings.json", "PostToolUse", "AskUserQuestion"},
-		{"claude", ".claude/settings.json", "PostToolUseFailure", "AskUserQuestion"},
+		{"claude", ".claude/settings.json", "PostToolBatch", ""},
+		{"claude", ".claude/settings.json", "PostToolUseFailure", ""},
 		{"codex", ".codex/hooks.json", "PreModelRequest", ""},
+		{"codex", ".codex/hooks.json", "PreToolUse", "request_user_input"},
+		{"codex", ".codex/hooks.json", "PostToolUse", "request_user_input"},
+		{"codex", ".codex/hooks.json", "Interrupt", ""},
+		{"claude", ".claude/settings.json", "StopFailure", ""},
 	} {
 		t.Run(tc.agent+"/"+tc.event, func(t *testing.T) {
 			home := t.TempDir()

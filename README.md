@@ -3,7 +3,8 @@
 An attention-first TUI for supervising parallel CLI coding agents (`claude`, `codex`, `agy`) across fixed workspaces in persistent `zmx` sessions.
 
 - **Session status**: In truecolor and 256-color terminals, each card’s background shows its status: gray for idle, blue for working, green for an unread result, amber for a question, violet for a permission request, and red for an error. Focus strengthens the tint without changing the status. To mark a result as seen and return the card to gray, press Space on it or return to the board after visiting the session.
-- **Question previews**: When Claude Code asks a question, the session card shows `ask` and a preview of the question. Open the session to answer. Tool approvals still show `permission`.
+- Each card follows the main conversation in a terminal started or resumed by ATC. In Codex, the first message after `/new` switches the existing card and its resume target. Recaps, automatic titles, and subagent approvals leave the card alone.
+- **Question previews**: When Claude Code or Codex opens a question prompt, the session card shows `ask` and a preview of the question. Open the session to answer. Tool approvals still show `permission`.
 - **Fixed spatial layout**: Workspaces keep their configured order; sessions persist in `zmx` when you detach or quit ATC.
 - **Per-agent proxy isolation**: Route each agent through its own proxy or direct connection without affecting local servers.
 

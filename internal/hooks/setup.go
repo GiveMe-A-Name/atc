@@ -79,10 +79,12 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 		{"UserPromptSubmit", ""},
 		{"PreToolUse", ""},
 		{"PostToolUse", "AskUserQuestion"},
-		{"PostToolUseFailure", "AskUserQuestion"},
+		{"PostToolBatch", ""},
+		{"PostToolUseFailure", ""},
 		{"PermissionRequest", ""},
 		{"Notification", "permission_prompt|elicitation_dialog"},
 		{"Stop", ""},
+		{"StopFailure", ""},
 	}
 
 	changed := false
@@ -124,8 +126,10 @@ func setupCodex(path, atcBin string, dryRun bool) SetupReport {
 	}{
 		{"UserPromptSubmit", ""},
 		{"PreModelRequest", ""},
+		{"PreToolUse", "request_user_input"},
+		{"Interrupt", ""},
 		{"PermissionRequest", ""},
-		{"PostToolUse", ""},
+		{"PostToolUse", "request_user_input"},
 		{"Stop", ""},
 	}
 
@@ -166,7 +170,8 @@ func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 	// AGY hooks.json uses top-level named hook specs, e.g. {"atc": { ... }}.
 	quotedBin := quoteBin(atcBin)
 	atcSpec := map[string]any{
-		"enabled": true,
+		"enabled":      true,
+		"SessionStart": []any{map[string]any{"type": "command", "command": quotedBin + " hook agy SessionStart"}},
 		"PreInvocation": []any{
 			map[string]any{
 				"type":    "command",
@@ -186,7 +191,7 @@ func setupAgy(path, atcBin string, dryRun bool) SetupReport {
 		},
 		"PostToolUse": []any{
 			map[string]any{
-				"matcher": ".*",
+				"matcher": "ask_question",
 				"hooks": []any{
 					map[string]any{
 						"type":    "command",
@@ -230,18 +235,6 @@ func quoteBin(p string) string {
 	return p
 }
 
-func makeGroupedEntry(matcher, cmd string) map[string]any {
-	entry := map[string]any{
-		"hooks": []any{
-			map[string]any{"type": "command", "command": cmd, "timeout": 5},
-		},
-	}
-	if matcher != "" {
-		entry["matcher"] = matcher
-	}
-	return entry
-}
-
 // Match commands written by setup-hooks, including an earlier install of the same binary.
 func installedHookCommand(command, args, atcBin string) bool {
 	rawBin, ok := strings.CutSuffix(command, args)
@@ -276,6 +269,9 @@ func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, atcBin, agen
 		list = existing
 	}
 	desiredHandler := map[string]any{"type": "command", "command": cmd, "timeout": 5}
+	if agent == "codex" && eventName == "Interrupt" {
+		desiredHandler["timeout"] = 3
+	}
 	desiredHandlerJSON, _ := json.Marshal(desiredHandler)
 
 	changed := false
@@ -322,7 +318,11 @@ func upsertGroupedHook(hooksMap map[string]any, eventName, matcher, atcBin, agen
 			}
 		}
 	}
-	list = append(list, makeGroupedEntry(matcher, cmd))
+	entry := map[string]any{"hooks": []any{desiredHandler}}
+	if matcher != "" {
+		entry["matcher"] = matcher
+	}
+	list = append(list, entry)
 	hooksMap[eventName] = list
 	return true
 }

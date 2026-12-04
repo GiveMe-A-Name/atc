@@ -29,6 +29,8 @@ type Session struct {
 	Sector            string     `json:"sector"`
 	Agent             string     `json:"agent"`
 	AgentSessionID    string     `json:"agent_session_id,omitempty"`
+	CodexTurnID       string     `json:"codex_turn_id,omitempty"`
+	CodexInterrupted  bool       `json:"codex_interrupted,omitempty"`
 	Title             string     `json:"title"`
 	TitleLocked       bool       `json:"title_locked,omitempty"`
 	RawState          string     `json:"raw_state"`
@@ -241,6 +243,14 @@ func (st *Store) Delete(id string) error {
 }
 
 func (st *Store) Update(id string, mutate func(*Session)) (Session, error) {
+	return st.UpdateIf(id, func(s *Session) bool {
+		mutate(s)
+		return true
+	})
+}
+
+// UpdateIf skips the write and board notification when mutate declines the event.
+func (st *Store) UpdateIf(id string, mutate func(*Session) bool) (Session, error) {
 	lock, err := st.lockWrites()
 	if err != nil {
 		return Session{}, err
@@ -250,7 +260,9 @@ func (st *Store) Update(id string, mutate func(*Session)) (Session, error) {
 	if err != nil {
 		return s, err
 	}
-	mutate(&s)
+	if !mutate(&s) {
+		return s, nil
+	}
 	s.UpdatedAt = time.Now()
 	if err := st.save(s); err != nil {
 		return s, err
