@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -91,7 +90,12 @@ const (
 
 type TickMsg struct{}
 type reconcileMsg struct{}
-type SessionsChangedMsg struct{}
+
+// An empty SessionsChangedMsg asks the board to refresh from the durable store.
+type SessionsChangedMsg struct {
+	sub  *state.Subscription
+	open bool
+}
 type AttachDoneMsg struct {
 	SessionID string
 	Err       error
@@ -136,31 +140,39 @@ type Model struct {
 	spawnTarget config.Sector
 	spawnIdx    int
 
-	watchCh <-chan struct{}
-	cancel  context.CancelFunc
+	updates *sessionUpdates
+}
+
+// Bubble Tea copies Model on update. All copies share ownership of the
+// current subscription, including one opened after a transient failure.
+type sessionUpdates struct {
+	sub *state.Subscription
+	err error
 }
 
 func New(cfg config.Config, cfgPath string, store *state.Store) Model {
-	ctx, cancel := context.WithCancel(context.Background())
-	watchCh, _ := store.Watch(ctx)
-
 	m := Model{
 		cfg:       cfg,
 		cfgPath:   cfgPath,
 		store:     store,
 		bySector:  make(map[string][]state.Session),
 		lastAgent: cfg.DefaultAgent,
-		watchCh:   watchCh,
-		cancel:    cancel,
+		updates:   &sessionUpdates{},
 	}
-	m.reloadSessions()
+	m.subscribe()
 	return m
 }
 
-// Close stops background watchers owned by the TUI model.
+func (m *Model) subscribe() {
+	m.updates.sub, m.updates.err = m.store.Subscribe()
+	m.reloadSessions()
+}
+
+// Close releases the board's session subscription.
 func (m Model) Close() {
-	if m.cancel != nil {
-		m.cancel()
+	if m.updates != nil && m.updates.sub != nil {
+		m.updates.sub.Close()
+		m.updates.sub = nil
 	}
 }
 
@@ -168,7 +180,7 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		tickCmd(),
 		func() tea.Msg { return reconcileMsg{} },
-		waitWatchCmd(m.watchCh),
+		m.waitForSessions(),
 	)
 }
 
@@ -184,25 +196,58 @@ func reconcileCmd() tea.Cmd {
 	})
 }
 
-func waitWatchCmd(ch <-chan struct{}) tea.Cmd {
-	if ch == nil {
+func (m Model) waitForSessions() tea.Cmd {
+	sub := m.updates.sub
+	if sub == nil {
 		return nil
 	}
+	wake := sub.Wake()
 	return func() tea.Msg {
-		_, ok := <-ch
-		if !ok {
-			return nil
+		_, open := <-wake
+		return SessionsChangedMsg{sub, open}
+	}
+}
+
+func (m *Model) readSessionChanges() {
+	if m.updates.sub == nil {
+		return
+	}
+	sessions, changed, err := m.updates.sub.Changes()
+	if err != nil {
+		m.updates.err = err
+		if !errors.Is(err, state.ErrSnapshotBusy) {
+			m.Close()
 		}
-		return SessionsChangedMsg{}
+	} else if changed {
+		m.updates.err = nil
+		m.setSessions(sessions)
 	}
 }
 
 func (m *Model) reloadSessions() error {
+	if sub := m.updates.sub; sub != nil {
+		sessions, err := sub.Snapshot()
+		if err == nil {
+			m.updates.err = nil
+			m.setSessions(sessions)
+			return nil
+		}
+		m.updates.err = err
+		if errors.Is(err, state.ErrSnapshotBusy) {
+			return err
+		}
+		m.Close()
+	}
 	all, err := m.store.LoadAll()
 	if err != nil {
-		m.statusMsg = err.Error()
+		m.updates.err = err
 		return err
 	}
+	m.setSessions(all)
+	return nil
+}
+
+func (m *Model) setSessions(all []state.Session) {
 	selected, hadSelection := m.focusedSession()
 	m.sessions = all
 	grouped := make(map[string][]state.Session, len(m.cfg.Sectors))
@@ -219,7 +264,6 @@ func (m *Model) reloadSessions() error {
 		}
 	}
 	m.clampCursor()
-	return nil
 }
 
 func (m *Model) clampCursor() {
@@ -303,15 +347,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case TickMsg:
 		m.spinIdx = (m.spinIdx + 1) % len(spinnerFrames)
+		m.readSessionChanges()
 		return m, tickCmd()
 
 	case reconcileMsg:
+		var wait tea.Cmd
+		if m.updates.sub == nil {
+			m.subscribe()
+			wait = m.waitForSessions()
+		}
 		m.reconcileSessions()
-		return m, reconcileCmd()
+		return m, tea.Batch(wait, reconcileCmd())
 
 	case SessionsChangedMsg:
-		m.reloadSessions()
-		return m, waitWatchCmd(m.watchCh)
+		if msg.sub == nil {
+			m.reloadSessions()
+			return m, nil
+		}
+		if msg.sub != m.updates.sub {
+			return m, nil
+		}
+		if !msg.open {
+			m.Close()
+			m.updates.err = errors.New("session subscription closed")
+			return m, nil
+		}
+		m.readSessionChanges()
+		return m, m.waitForSessions()
 
 	case AttachDoneMsg:
 		if msg.Err != nil {
@@ -377,9 +439,7 @@ func (m *Model) focusByID(id string) {
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key := msg.String(); key {
 	case "q", "ctrl+c":
-		if m.cancel != nil {
-			m.cancel()
-		}
+		m.Close()
 		return m, tea.Quit
 
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
@@ -1271,6 +1331,10 @@ func (m Model) renderBottomBar(innerW int) string {
 
 	if m.statusMsg != "" {
 		return lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(truncateWidth(m.statusMsg, innerW))
+	}
+	if m.updates.err != nil {
+		message := fmt.Sprintf("Session updates interrupted · retrying · %v", m.updates.err)
+		return lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(truncateWidth(message, innerW))
 	}
 	hints := renderHint("hjkl", "workspace") + renderHint("Enter", "cards") + renderHint("Tab", "next")
 	if m.cardsFocused {

@@ -94,7 +94,9 @@ func runTUI() error {
 	if err != nil {
 		return err
 	}
-	p := tea.NewProgram(tui.New(cfg, cfgPath, store), tea.WithAltScreen())
+	board := tui.New(cfg, cfgPath, store)
+	defer board.Close()
+	p := tea.NewProgram(board, tea.WithAltScreen())
 	_, err = p.Run()
 	return err
 }
