@@ -428,8 +428,9 @@ TUI Keybindings:
   Map        hjkl / arrows move · Tab/Shift+Tab cycle · Enter (or j/↓ at bottom) focus cards
   Cards      j/k / ↑↓ select · Tab/Shift+Tab cycle · Enter attach · Space mark ready as seen
              Ctrl+\ (or ↑ on first card) return to map
-  Actions    n new agent (1-3 choose, 4/Esc cancel) · x close agent (y confirm, n/Esc cancel)
-             N add workspace · X remove workspace · Ctrl+/ temp $SHELL · q quit
+  Actions    n new agent (1-3 choose, 4/Esc cancel) · d close agent (y confirm, n/Esc cancel)
+             N add workspace · D remove empty workspace (y confirm, n/Esc cancel)
+             Ctrl+/ temp $SHELL · q quit
   Session    Ctrl+\ detach to board · Ctrl+/ temp $SHELL (exit or Ctrl-D returns)
              Ctrl+T minimap (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+T close)
 

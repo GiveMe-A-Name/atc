@@ -302,7 +302,7 @@ func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
 		um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 		m = um.(tui.Model)
 		m, _ = boardKey(m, "enter")
-		m, _ = boardKey(m, "x")
+		m, _ = boardKey(m, "d")
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, "ctrl+/")
 		if cmd != nil {

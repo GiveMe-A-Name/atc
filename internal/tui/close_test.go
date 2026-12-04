@@ -3,6 +3,7 @@ package tui_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,11 @@ func assertNoCloseCommand(t *testing.T, logPath string) {
 
 func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
-	m, cmd := boardKey(m, "x")
+	m, _ = boardKey(m, "x")
+	if strings.Contains(m.View(), "Close agent?") {
+		t.Fatal("old x binding opened the close dialog")
+	}
+	m, cmd := boardKey(m, "d")
 	if cmd != nil {
 		t.Fatalf("expected confirmation dialog without immediate command, got %v", cmd)
 	}
@@ -68,13 +73,13 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	}
 	assertNoCloseCommand(t, logPath)
 	view := m.View()
-	for _, want := range []string{"Close agent?", "codex · first", "The agent process will stop.", "[ Cancel ]", "[ Close ]", "Esc/n"} {
+	for _, want := range []string{"Close agent?", "task-first", "codex · first", "The agent process will stop.", "[ Cancel ]", "[ Close ]", "Esc/n"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected %q in confirmation dialog:\n%s", want, view)
 		}
 	}
 	// Repeated delete and navigation keys must not bypass or change the target.
-	for _, key := range []string{"x", "j"} {
+	for _, key := range []string{"d", "j"} {
 		m, _ = boardKey(m, key)
 		v := m.View()
 		if !strings.Contains(v, "Close agent?") || !strings.Contains(v, "codex · first") {
@@ -98,7 +103,7 @@ func TestCloseAgentCancellation(t *testing.T) {
 	} {
 		t.Run(strings.Join(keys, "+"), func(t *testing.T) {
 			m, store, logPath := newCloseTestModel(t)
-			m, _ = boardKey(m, "x")
+			m, _ = boardKey(m, "d")
 			for _, key := range keys {
 				var cmd tea.Cmd
 				m, cmd = boardKey(m, key)
@@ -124,7 +129,7 @@ func TestCloseAgentConfirmation(t *testing.T) {
 	} {
 		t.Run(strings.Join(keys, "+"), func(t *testing.T) {
 			m, store, logPath := newCloseTestModel(t)
-			m, _ = boardKey(m, "x")
+			m, _ = boardKey(m, "d")
 			for _, key := range keys {
 				m, _ = boardKey(m, key)
 			}
@@ -151,7 +156,7 @@ func TestCloseAgentConfirmation(t *testing.T) {
 
 func TestCloseAgentPinsTargetAcrossRefresh(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
-	m, _ = boardKey(m, "x")
+	m, _ = boardKey(m, "d")
 	// Make the other session move into the same cursor position.
 	if _, err := store.Update("first", func(s *state.Session) {
 		s.CreatedAt = s.CreatedAt.Add(time.Hour)
@@ -175,7 +180,7 @@ func TestCloseAgentPinsTargetAcrossRefresh(t *testing.T) {
 
 func TestCloseAgentAlreadyRemoved(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
-	m, _ = boardKey(m, "x")
+	m, _ = boardKey(m, "d")
 	if err := store.Delete("first"); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +201,7 @@ func TestCloseAgentKillFailurePreservesSession(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	m = updated.(tui.Model)
 	t.Setenv("ATC_TEST_ZMX_FAIL", "1")
-	m, _ = boardKey(m, "x")
+	m, _ = boardKey(m, "d")
 	m, _ = boardKey(m, "y")
 	if !strings.Contains(m.View(), "permission denied") {
 		t.Fatalf("expected kill error reported in view:\n%s", m.View())
@@ -215,9 +220,116 @@ func TestCloseAgentEmptySector(t *testing.T) {
 	}
 	updated, _ := m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
-	m, _ = boardKey(m, "x")
+	m, _ = boardKey(m, "d")
 	if strings.Contains(m.View(), "Close agent?") {
 		t.Fatalf("expected no dialog for an empty sector:\n%s", m.View())
 	}
 	assertNoCloseCommand(t, logPath)
+}
+
+func TestRemoveWorkspaceConfirmation(t *testing.T) {
+	cfg := config.Config{Sectors: []config.Sector{
+		{Name: "keep", Path: t.TempDir()},
+		{Name: "target", Path: t.TempDir()},
+	}}
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := tui.New(cfg, cfgPath, store)
+	defer m.Close()
+	m, _ = boardKey(m, "tab")
+	assertSectors := func(want []config.Sector) {
+		t.Helper()
+		got, err := config.LoadFrom(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Sectors, want) {
+			t.Fatalf("unexpected sectors on disk: %+v", got.Sectors)
+		}
+	}
+
+	m, _ = boardKey(m, "X")
+	if !strings.Contains(m.View(), "▸ target") {
+		t.Fatalf("old X binding acted on target:\n%s", m.View())
+	}
+	for _, cancel := range []string{"enter", "esc", "n"} {
+		m, _ = boardKey(m, "D")
+		m, _ = boardKey(m, "D")
+		for _, want := range []string{"Remove workspace?", "target", "[ Cancel ]", "[ Remove ]"} {
+			if !strings.Contains(m.View(), want) {
+				t.Fatalf("missing %q in removal dialog:\n%s", want, m.View())
+			}
+		}
+		assertSectors(cfg.Sectors)
+		m, _ = boardKey(m, cancel)
+		if !strings.Contains(m.View(), "▸ target") {
+			t.Fatalf("%q did not return to the selected workspace:\n%s", cancel, m.View())
+		}
+		assertSectors(cfg.Sectors)
+	}
+
+	m, _ = boardKey(m, "D")
+	// Another board starts a session before the watcher delivers its update.
+	if err := store.Save(state.Session{ID: "new-agent", Agent: "codex", Sector: "target"}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = boardKey(m, "y")
+	if !strings.Contains(m.View(), "close active agents in target first") {
+		t.Fatalf("expected a nonempty workspace to be protected:\n%s", m.View())
+	}
+	assertSectors(cfg.Sectors)
+	m, _ = boardKey(m, "D")
+	if strings.Contains(m.View(), "Remove workspace?") || !strings.Contains(m.View(), "close active agents in target first") {
+		t.Fatalf("D on a nonempty workspace should explain why it cannot be removed:\n%s", m.View())
+	}
+
+	if err := store.Delete("new-agent"); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := m.Update(tui.SessionsChangedMsg{})
+	m = updated.(tui.Model)
+	m, _ = boardKey(m, "D")
+	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "enter")
+	assertSectors(cfg.Sectors[:1])
+	if !strings.Contains(m.View(), "▸ keep") {
+		t.Fatalf("expected focus on remaining workspace:\n%s", m.View())
+	}
+	if _, err := os.Stat(cfg.Sectors[1].Path); err != nil {
+		t.Fatalf("registered directory after removal: %v", err)
+	}
+}
+
+func TestRemoveWorkspaceKeepsReplacement(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	cfg := config.Config{Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}}}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	m := tui.New(cfg, cfgPath, store)
+	defer m.Close()
+	m, _ = boardKey(m, "D")
+	// The same workspace name was registered for another directory.
+	replacement := config.Config{Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}}}
+	if err := config.Save(cfgPath, replacement); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = boardKey(m, "y")
+	got, err := config.LoadFrom(cfgPath)
+	if err != nil || !slices.Equal(got.Sectors, replacement.Sectors) {
+		t.Fatalf("expected replacement registration to survive: %+v (error: %v)", got.Sectors, err)
+	}
+	if !strings.Contains(m.View(), "was changed or removed") {
+		t.Fatalf("expected the board to explain the stale confirmation:\n%s", m.View())
+	}
 }

@@ -170,7 +170,7 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	expect("AGENT-REPLY:hello:" + strings.TrimSpace(string(started)))
 	key("\x1c")
 	expect("Test hook ownership")
-	key("x")
+	key("d")
 	expect("Close agent?")
 	key("y")
 	// A confirmed close removes both the record and its live session.

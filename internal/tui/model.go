@@ -86,7 +86,7 @@ const (
 	modeNormal mode = iota
 	modeSpawn
 	modeAddSector
-	modeConfirmClose
+	modeConfirmDelete
 )
 
 type TickMsg struct{}
@@ -98,6 +98,13 @@ type AttachDoneMsg struct {
 }
 type ShellDoneMsg struct {
 	Err error
+}
+
+type deleteDialog struct {
+	heading, name, detail string
+	message, action       string
+	confirmSelected       bool
+	onConfirm             func(*Model)
 }
 
 type Model struct {
@@ -123,9 +130,7 @@ type Model struct {
 	lastAgent   string
 	statusMsg   string
 
-	// Pin the close target so background refreshes cannot change what is confirmed.
-	closeTarget  state.Session
-	closeConfirm bool
+	pendingDelete deleteDialog
 
 	// Pin the spawn target and selected option while the New agent dialog is open.
 	spawnTarget config.Sector
@@ -333,8 +338,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleSpawnKey(msg)
 		case modeAddSector:
 			return m.handleAddSectorKey(msg)
-		case modeConfirmClose:
-			return m.handleConfirmCloseKey(msg)
+		case modeConfirmDelete:
+			return m.handleConfirmDeleteKey(msg)
 		default:
 			return m.handleNormalKey(msg)
 		}
@@ -405,38 +410,40 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.sectorInput = ""
 		return m, nil
 
-	case "X":
+	case "D":
 		if len(m.cfg.Sectors) == 0 {
 			return m, nil
 		}
 		sec := m.cfg.Sectors[m.workspaceIdx]
-		if len(m.sectorTasks(m.workspaceIdx)) > 0 {
-			m.statusMsg = fmt.Sprintf("close active agents in %s first", sec.Name)
+		if !m.canRemoveSector(sec) {
 			return m, nil
 		}
-		if m.cfgPath != "" {
-			updated, err := config.RemoveSector(m.cfgPath, sec.Name)
-			if err != nil {
-				m.statusMsg = err.Error()
-				return m, nil
-			}
-			m.cfg = updated
-		} else {
-			m.cfg.Sectors = append(m.cfg.Sectors[:m.workspaceIdx], m.cfg.Sectors[m.workspaceIdx+1:]...)
+		m.mode = modeConfirmDelete
+		m.pendingDelete = deleteDialog{
+			heading:   "Remove workspace?",
+			name:      sec.Name,
+			detail:    sec.Path,
+			message:   "This removes the workspace from ATC.",
+			action:    "Remove",
+			onConfirm: func(m *Model) { m.removeSector(sec) },
 		}
-		m.cardsFocused = false
-		m.clampCursor()
 		return m, nil
 
 	case " ":
 		m.markFocusedSeen()
 		return m, nil
 
-	case "x":
-		if s, ok := m.focusedSession(); m.cardsFocused && ok {
-			m.mode = modeConfirmClose
-			m.closeTarget = s
-			m.closeConfirm = false
+	case "d":
+		if s, ok := m.focusedSession(); m.cardsFocused && ok && s.ID != "" {
+			m.mode = modeConfirmDelete
+			m.pendingDelete = deleteDialog{
+				heading:   "Close agent?",
+				name:      s.Title,
+				detail:    fmt.Sprintf("%s · %s", s.Agent, s.ID),
+				message:   "The agent process will stop.\nIts session will be removed.",
+				action:    "Close",
+				onConfirm: func(m *Model) { m.closeSession(s.ID) },
+			}
 		}
 		return m, nil
 
@@ -460,48 +467,90 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) handleConfirmCloseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleConfirmDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "tab", "shift+tab", "h", "l", "left", "right":
-		m.closeConfirm = !m.closeConfirm
+		m.pendingDelete.confirmSelected = !m.pendingDelete.confirmSelected
 		return m, nil
 	case "y", "Y":
-		m.closeConfirm = true
+		m.pendingDelete.confirmSelected = true
 	case "esc", "n", "N", "q", "ctrl+c":
-		m.closeConfirm = false
+		m.pendingDelete.confirmSelected = false
 	case "enter":
 		// Enter accepts the selected button; Cancel is selected initially.
 	default:
 		return m, nil
 	}
 
-	s, confirmed := m.closeTarget, m.closeConfirm
+	dialog := m.pendingDelete
 	m.mode = modeNormal
-	m.closeTarget = state.Session{}
-	m.closeConfirm = false
-	if !confirmed || s.ID == "" {
-		return m, nil
+	m.pendingDelete = deleteDialog{}
+	if dialog.confirmSelected {
+		dialog.onConfirm(&m)
 	}
+	return m, nil
+}
 
+func (m *Model) closeSession(id string) {
 	// A session may have exited while the dialog was open. Never close the
 	// next session that moved into its position after a background refresh.
-	if _, err := m.store.Load(s.ID); err != nil {
+	if _, err := m.store.Load(id); err != nil {
 		m.reloadSessions()
 		if !os.IsNotExist(err) {
 			m.statusMsg = err.Error()
 		}
-		return m, nil
+		return
 	}
-	if err := zmx.Kill(s.ID); err != nil {
+	if err := zmx.Kill(id); err != nil {
 		m.statusMsg = err.Error()
-		return m, nil
+		return
 	}
-	if err := m.store.Delete(s.ID); err != nil {
+	if err := m.store.Delete(id); err != nil {
 		m.statusMsg = err.Error()
-		return m, nil
+		return
 	}
 	m.reloadSessions()
-	return m, nil
+}
+
+func (m *Model) canRemoveSector(sec config.Sector) bool {
+	if len(m.bySector[sec.Name]) > 0 {
+		m.statusMsg = fmt.Sprintf("close active agents in %s first", sec.Name)
+		return false
+	}
+	return true
+}
+
+func (m *Model) removeSector(sec config.Sector) {
+	// Recheck the session store and registration in case another board changed the target.
+	if err := m.reloadSessions(); err != nil || !m.canRemoveSector(sec) {
+		return
+	}
+	cfg := m.cfg
+	if m.cfgPath != "" {
+		var err error
+		cfg, err = config.LoadFrom(m.cfgPath)
+		if err != nil {
+			m.statusMsg = err.Error()
+			return
+		}
+	}
+	idx := slices.Index(cfg.Sectors, sec)
+	if idx < 0 {
+		m.cfg = cfg
+		m.clampCursor()
+		m.statusMsg = fmt.Sprintf("workspace %q was changed or removed", sec.Name)
+		return
+	}
+	cfg.Sectors = slices.Delete(slices.Clone(cfg.Sectors), idx, idx+1)
+	if m.cfgPath != "" {
+		if err := config.Save(m.cfgPath, cfg); err != nil {
+			m.statusMsg = err.Error()
+			return
+		}
+	}
+	m.cfg = cfg
+	m.cardsFocused = false
+	m.clampCursor()
 }
 
 func (m Model) handleAddSectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -922,8 +971,8 @@ func (m Model) View() string {
 	sep := lipgloss.NewStyle().Foreground(colHairActive).Background(colCanvas).Render(strings.Repeat("─", w))
 	var body string
 	switch m.mode {
-	case modeConfirmClose:
-		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, m.renderCloseDialog(w),
+	case modeConfirmDelete:
+		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, m.renderDeleteDialog(w),
 			lipgloss.WithWhitespaceBackground(colCanvas))
 	case modeSpawn:
 		body = lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, m.renderSpawnDialog(w),
@@ -1101,18 +1150,21 @@ func agentIcon(agent string) (string, lipgloss.Color) {
 	}
 }
 
-func (m Model) renderCloseDialog(innerW int) string {
+func (m Model) renderDeleteDialog(innerW int) string {
 	contentW := max(1, innerW-8) // Border and horizontal padding.
 	if contentW > 44 {
 		contentW = 44
 	}
 	base := lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas)
 	row := base.Width(contentW).Align(lipgloss.Center)
-	heading := row.Foreground(colTitleHi).Bold(true).Render("Close agent?")
-	// Use stable identifiers, not task titles or workspace names that may be localized.
-	details := row.Foreground(colDim).Render(truncateWidth(
-		fmt.Sprintf("%s · %s", m.closeTarget.Agent, m.closeTarget.ID), contentW))
-	warning := row.Render("The agent process will stop.\nIts session will be removed.")
+	dialog := m.pendingDelete
+	heading := row.Foreground(colTitleHi).Bold(true).Render(dialog.heading)
+	details := truncateWidth(mapText(dialog.detail), contentW)
+	if name := strings.TrimSpace(mapText(dialog.name)); name != "" {
+		details = truncateWidth(name, contentW) + "\n" + details
+	}
+	details = row.Foreground(colDim).Render(details)
+	warning := row.Render(dialog.message)
 	button := func(label string, selected bool, color lipgloss.Color) string {
 		style := base.Width(12).Align(lipgloss.Center).Foreground(colDim)
 		if selected {
@@ -1120,8 +1172,8 @@ func (m Model) renderCloseDialog(innerW int) string {
 		}
 		return style.Render("[ " + label + " ]")
 	}
-	buttons := row.Render(button("Cancel", !m.closeConfirm, colTitleHi) + base.Render("    ") +
-		button("Close", m.closeConfirm, colErrBar))
+	buttons := row.Render(button("Cancel", !dialog.confirmSelected, colTitleHi) + base.Render("    ") +
+		button(dialog.action, dialog.confirmSelected, colErrBar))
 	blank := row.Render("")
 	content := lipgloss.JoinVertical(lipgloss.Left, heading, details, blank, warning, blank, buttons)
 	return base.Width(contentW+6).Padding(1, 3).
@@ -1190,8 +1242,8 @@ func (m Model) renderSpawnDialog(innerW int) string {
 }
 
 func (m Model) renderBottomBar(innerW int) string {
-	if m.mode == modeConfirmClose {
-		prompt := "Tab/h/l select · Enter accept · y close · Esc/n cancel"
+	if m.mode == modeConfirmDelete {
+		prompt := "Tab/h/l select · Enter accept · y confirm · Esc/n cancel"
 		return lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).
 			Width(innerW).Align(lipgloss.Center).Render(prompt)
 	}
@@ -1218,9 +1270,9 @@ func (m Model) renderBottomBar(innerW int) string {
 		if s, ok := m.focusedSession(); ok && s.RawState == state.StateReady && !s.SeenAfterComplete {
 			hints += renderHint("Space", "seen")
 		}
-		hints += renderHint("x", "close")
+		hints += renderHint("d", "close")
 	}
-	hints += renderHint("n", "new") + renderHint("Ctrl+/", "shell") + renderHint("N", "add") + renderHint("X", "remove") + renderHint("q", "quit")
+	hints += renderHint("n", "new") + renderHint("Ctrl+/", "shell") + renderHint("N", "add") + renderHint("D", "remove") + renderHint("q", "quit")
 	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)
 }
 
