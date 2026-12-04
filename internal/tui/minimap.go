@@ -81,31 +81,21 @@ func (m Model) renderWorkspace(index, width int) (string, int) {
 	if len(tasks) > 0 {
 		labelWidth = max(1, width*3/5)
 	}
-	name := truncateWidth(m.cfg.Sectors[index].Name, labelWidth-2)
+	label := base.Foreground(colAskBar).Render(prefix) +
+		base.Foreground(fg).Bold(selected).Render(truncateWidth(m.cfg.Sectors[index].Name, labelWidth-2))
+	label = base.Width(labelWidth).Render(label)
 	perLine := max(1, (width-labelWidth+1)/2)
-	var lines []string
-	for first := 0; first < max(1, len(tasks)); first += perLine {
-		end := min(first+perLine, len(tasks))
-		// Include the padding in the underline without spending another terminal row.
-		row := base.Foreground(fg).Underline(selected && end == len(tasks))
-		line := ""
-		if first == 0 {
-			// Underline the name as a whole: styling individual runes can split an emoji.
-			if row.GetUnderline() {
-				name = lipgloss.ColorProfile().String(name).Underline().String()
-			}
-			line = row.Foreground(colAskBar).Render(prefix) + base.Foreground(fg).Bold(selected).Render(name)
+	lines := []string{label}
+	for i, task := range tasks {
+		if i > 0 && i%perLine == 0 {
+			lines = append(lines, base.Render(strings.Repeat(" ", labelWidth)))
 		}
-		line += row.Render(strings.Repeat(" ", max(0, labelWidth-lipgloss.Width(line))))
-		for i, task := range tasks[first:end] {
-			if i > 0 {
-				line += row.Render(" ")
-			}
-			symbol, style := m.mapMarker(task, row)
-			line += style.Render(symbol)
+		line := len(lines) - 1
+		if i%perLine > 0 {
+			lines[line] += base.Render(" ")
 		}
-		line += row.Render(strings.Repeat(" ", max(0, width-lipgloss.Width(line))))
-		lines = append(lines, line)
+		symbol, style := m.mapMarker(task, base)
+		lines[line] += style.Render(symbol)
 	}
 	cursorLine := 0
 	if selected && m.cardsFocused {
