@@ -148,7 +148,7 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
 	}
-	if len(loadedCfg.Sectors) != 6 || loadedCfg.Sectors[5].Name != "new-proj" || !strings.Contains(m.View(), "▸ 6 new-proj") {
+	if len(loadedCfg.Sectors) != 6 || loadedCfg.Sectors[5].Name != "new-proj" || !strings.Contains(m.View(), "▸ new-proj") {
 		t.Fatalf("expected new-proj sector added and focused, got sectors=%+v", loadedCfg.Sectors)
 	}
 
@@ -192,7 +192,7 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	m = um.(tui.Model)
 
 	view1 := m.View()
-	if !strings.Contains(view1, "▸ 1 alpha") || !strings.Contains(view1, "█ ▸ ✻ task-one") {
+	if !strings.Contains(view1, "▸ alpha") || !strings.Contains(view1, "█ ▸ ✻ task-one") {
 		t.Fatalf("expected active workspace and first card on startup:\n%s", view1)
 	}
 	for _, want := range []string{"✻", "◈", "✦"} {
@@ -256,7 +256,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		resize(width, 28)
 		view := ansi.Strip(m.View())
 		lines := strings.Split(view, "\n")
-		top := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "▸ 2 api") })
+		top := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "▸ api") })
 		if top < 0 || top+2 >= len(lines) {
 			t.Fatalf("at width %d, missing wrapped api workspace:\n%s", width, view)
 		}
@@ -265,7 +265,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 			t.Fatalf("at width %d, expected neighboring names on the first line:\n%s", width, view)
 		}
 		label, tail, found := strings.Cut(header[1], "! ! ! ! !")
-		if !found || strings.TrimSpace(label) != "▸ 2 api" || strings.TrimSpace(tail) != "" {
+		if !found || strings.TrimSpace(label) != "▸ api" || strings.TrimSpace(tail) != "" {
 			t.Fatalf("at width %d, expected five markers beside api:\n%s", width, view)
 		}
 		for i, want := range []string{"? ? ? ? ?", "? ? ?"} {
@@ -296,7 +296,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		}
 	}
 	for _, step := range []struct{ key, focus string }{
-		{"9", "▸ 9 worker"}, {"right", "▸ cli"}, {"2", "█ ▸ ◈ task-0"},
+		{"9", "▸ worker"}, {"right", "▸ cli"}, {"2", "█ ▸ ◈ task-0"},
 	} {
 		m, _ = boardKey(m, step.key)
 		if view := m.View(); !strings.Contains(view, step.focus) {
@@ -361,6 +361,101 @@ func TestSelectingWideWorkspaceNameKeepsMarkersOnOneLine(t *testing.T) {
 	}
 }
 
+func TestWorkspaceOverviewShowsFullNamesWithSeparatedMarkers(t *testing.T) {
+	names := []string{"web", "billing-reconciliation-staging", "billing-reconciliation-production"}
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.Config
+	for _, name := range names {
+		cfg.Sectors = append(cfg.Sectors, config.Sector{Name: name})
+		s := state.Session{ID: name, Sector: name, Agent: "codex", Title: name}
+		s.SetAsk("")
+		if err := store.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := tui.New(cfg, "", store)
+	t.Cleanup(m.Close)
+	for _, width := range []int{120, 80, 48} {
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		m = updated.(tui.Model)
+		m, _ = boardKey(m, "3")
+		view := ansi.Strip(m.View())
+		sections := strings.Split(view, strings.Repeat("─", width-4))
+		if len(sections) < 4 {
+			t.Fatalf("missing workspace overview at width %d:\n%s", width, view)
+		}
+		overview := sections[1]
+		if strings.ContainsAny(overview, "123456789…") || !strings.Contains(overview, "▸ "+names[2]) {
+			t.Fatalf("expected unnumbered names and direct selection at width %d:\n%s", width, overview)
+		}
+		for _, name := range names {
+			_, after, ok := strings.Cut(overview, name)
+			line, _, _ := strings.Cut(after, "\n")
+			if !ok || !strings.HasPrefix(line, "  ") || !strings.HasPrefix(strings.TrimLeft(line, " "), "!") {
+				t.Fatalf("expected the full name %q and a gap before its marker at width %d:\n%s", name, width, overview)
+			}
+		}
+	}
+}
+
+func TestWorkspaceNameWiderThanTerminalWraps(t *testing.T) {
+	const name = "结算平台👩‍💻-staging-east"
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := state.Session{ID: "one", Sector: name, Agent: "codex", Title: "work"}
+	s.SetAsk("")
+	if err := store.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	m := tui.New(config.Config{Sectors: []config.Sector{{Name: name}}}, "", store)
+	t.Cleanup(m.Close)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 18, Height: 22})
+	view := ansi.Strip(updated.View())
+	sections := strings.Split(view, strings.Repeat("─", 14))
+	if len(sections) < 4 {
+		t.Fatalf("missing workspace overview:\n%s", view)
+	}
+	joinRows := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	if joinRows(sections[1]) != "▸"+name+"!" || !strings.HasPrefix(joinRows(sections[2]), name) {
+		t.Fatalf("expected the complete wrapped name in the overview and card header:\n%s", view)
+	}
+	if lipgloss.Width(view) != 18 || lipgloss.Height(view) != 22 || !strings.Contains(view, "█ ▸ ◈ work") {
+		t.Fatalf("selected card must remain visible in the narrow terminal:\n%s", view)
+	}
+}
+
+func TestShortBoardShowsFullWorkspaceNameAndAvailableAction(t *testing.T) {
+	const name = "billing-reconciliation-production"
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := tui.New(config.Config{Sectors: []config.Sector{{Name: name}}}, "", store)
+	t.Cleanup(m.Close)
+	check := func(width, height int, action string) {
+		t.Helper()
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+		view := ansi.Strip(updated.View())
+		text := strings.Join(strings.Fields(view), "")
+		if !strings.Contains(text, name) || !strings.Contains(text, action) {
+			t.Fatalf("expected full name and %q at %dx%d:\n%s", action, width, height, view)
+		}
+	}
+	check(30, 9, "empty·pressn")
+	check(17, 11, "empty·pressn")
+	if err := store.Save(state.Session{ID: "one", Sector: name, Agent: "codex", Title: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := m.Update(tui.SessionsChangedMsg{})
+	m = updated.(tui.Model)
+	check(30, 9, "█▸◈work")
+}
+
 func TestDirectionalFocusAndTabCycling(t *testing.T) {
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
@@ -384,13 +479,13 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(tui.Model) // four workspaces on the first row, epsilon below alpha
 	for _, step := range []struct{ key, focus string }{
-		{"enter", "empty · press n"}, {"down", "▸ 1 alpha"}, {"shift+tab", "▸ 1 alpha"},
+		{"enter", "empty · press n"}, {"down", "▸ alpha"}, {"shift+tab", "▸ alpha"},
 		{"l", "█ ▸ ◈ first"}, {"up", "█ ▸ ◈ first"},
 		{"shift+tab", "█ ▸ ◈ second"}, {"tab", "█ ▸ ◈ first"},
 		{"tab", "█ ▸ ◈ second"}, {"down", "█ ▸ ◈ second"},
 		{"k", "█ ▸ ◈ first"}, {"k", "█ ▸ ◈ first"}, {"j", "█ ▸ ◈ second"},
 		{"2", "█ ▸ ◈ first"}, {"9", "█ ▸ ◈ last-row"}, // first card, even on a repeated workspace
-		{"3", "▸ 3 gamma"}, {"5", "█ ▸ ◈ last-row"},
+		{"3", "▸ gamma"}, {"5", "█ ▸ ◈ last-row"},
 	} {
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, step.key)
@@ -404,7 +499,7 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 	updated, _ = m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
 	m, _ = boardKey(m, "tab")
-	if view := m.View(); !strings.Contains(view, "▸ 5 epsilon") || !strings.Contains(view, "empty · press n") {
+	if view := m.View(); !strings.Contains(view, "▸ epsilon") || !strings.Contains(view, "empty · press n") {
 		t.Fatalf("expected to stay in the empty workspace after the last card disappeared:\n%s", view)
 	}
 }
@@ -432,7 +527,7 @@ func TestHorizontalKeysSwitchWorkspacesFromCards(t *testing.T) {
 		{"right", "█ ▸ ◈ web-1"}, {"down", "█ ▸ ◈ web-2"},
 		{"right", "█ ▸ ◈ web-2"}, // no workspace beyond web
 		{"left", "█ ▸ ◈ api-1"}, {"l", "█ ▸ ◈ web-1"}, {"h", "█ ▸ ◈ api-1"},
-		{"left", "▸ 1 empty"}, {"right", "█ ▸ ◈ api-1"},
+		{"left", "▸ empty"}, {"right", "█ ▸ ◈ api-1"},
 	} {
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, step.key)

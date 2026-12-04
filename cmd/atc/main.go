@@ -427,7 +427,7 @@ Usage:
 
 TUI Keybindings:
   Board      ←→ / h/l switch workspace in configured order, across rows
-             1-9 select a numbered workspace (past the end selects the last one)
+             1-9 select a workspace by position (past the end selects the last one)
   Cards      ↑↓ / k/j select agent · Tab/Shift+Tab cycle agents
              Enter attach · Space mark ready as seen
   Actions    n new agent (1-3 choose, 4/Esc cancel) · d close agent (y confirm, n/Esc cancel)
