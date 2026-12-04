@@ -42,23 +42,33 @@ func (m Model) renderBoard(width, height int, rule string) string {
 func (m Model) renderMinimap(width, height int) []string {
 	cols := mapColumns(width)
 	cellWidth := (width - (cols-1)*mapGap) / cols
-	divider := lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas).
-		Width(mapGap).Align(lipgloss.Right).Render("│")
+	canvas := lipgloss.NewStyle().Background(colCanvas)
+	emptyCell := canvas.Render(strings.Repeat(" ", cellWidth))
+	divider := canvas.Foreground(colDim).Width(mapGap).Align(lipgloss.Right).Render("│")
 	var lines []string
 	activeLine := 0
 	for first := 0; first < len(m.cfg.Sectors); first += cols {
-		var cells []string
+		var cells [][]string
+		rowHeight := 0
 		for i := first; i < min(first+cols, len(m.cfg.Sectors)); i++ {
-			if i > first {
-				cells = append(cells, divider)
-			}
 			cell, cursorLine := m.renderWorkspace(i, cellWidth)
 			if i == m.workspaceIdx {
 				activeLine = len(lines) + cursorLine
 			}
-			cells = append(cells, cell)
+			cellLines := strings.Split(cell, "\n")
+			cells = append(cells, cellLines)
+			rowHeight = max(rowHeight, len(cellLines))
 		}
-		lines = append(lines, strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, cells...), "\n")...)
+		parts := make([]string, len(cells))
+		for line := range rowHeight {
+			for col, cell := range cells {
+				parts[col] = emptyCell
+				if line < len(cell) {
+					parts[col] = cell[line]
+				}
+			}
+			lines = append(lines, strings.Join(parts, divider))
+		}
 	}
 	// If the map exceeds the physical terminal, follow the cursor through its rows.
 	start := max(0, activeLine-height+1)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -261,7 +262,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		cfg.Sectors = append(cfg.Sectors, config.Sector{Name: name})
 	}
 	base := time.Now()
-	for i := range 10 {
+	for i := range 13 {
 		id := fmt.Sprintf("task-%d", i)
 		s := state.Session{ID: id, Sector: "api", Agent: "codex", Title: id, CreatedAt: base.Add(time.Duration(i) * time.Second)}
 		if i < 5 {
@@ -283,23 +284,41 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 	m, _ = boardKey(m, "right")
 	for _, width := range []int{80, 104} {
 		resize(width, 28)
-		view := m.View()
-		before, after, ok := strings.Cut(view, "▸ api")
-		first, rest, _ := strings.Cut(after, "\n")
-		second, _, _ := strings.Cut(rest, "\n")
-		left := before[strings.LastIndex(before, "\n")+1:]
-		center, right, separated := strings.Cut(first, "│")
-		if !ok || !strings.Contains(left, "atc") || !strings.Contains(left, "│") ||
-			!separated || !strings.Contains(right, "web") || strings.TrimSpace(center) != "! ! ! ! !" ||
-			strings.TrimSpace(second) != "? ? ? ? ?" {
-			t.Fatalf("at width %d, expected a divider on each side of api and two rows of five markers:\n%s", width, view)
+		view := ansi.Strip(m.View())
+		lines := strings.Split(view, "\n")
+		top := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "▸ api") })
+		if top < 0 || top+2 >= len(lines) {
+			t.Fatalf("at width %d, missing wrapped api workspace:\n%s", width, view)
+		}
+		header := strings.Split(lines[top], "│")
+		if len(header) < 3 || !strings.Contains(header[0], "atc") || !strings.Contains(header[2], "web") {
+			t.Fatalf("at width %d, expected neighboring names on the first line:\n%s", width, view)
+		}
+		label, tail, found := strings.Cut(header[1], "! ! ! ! !")
+		if !found || strings.TrimSpace(label) != "▸ api" || strings.TrimSpace(tail) != "" {
+			t.Fatalf("at width %d, expected five markers beside api:\n%s", width, view)
+		}
+		for i, want := range []string{"? ? ? ? ?", "? ? ?"} {
+			cells := strings.Split(lines[top+i+1], "│")
+			if len(cells) != len(header) {
+				t.Fatalf("at width %d, dividers missing on continuation line %d:\n%s", width, i+1, view)
+			}
+			for col, cell := range cells {
+				content := ""
+				if col == 1 {
+					content = strings.Repeat(" ", lipgloss.Width(label)) + want
+				}
+				if strings.TrimRight(cell, " ") != content || lipgloss.Width(cell) != lipgloss.Width(header[col]) {
+					t.Fatalf("at width %d, misaligned continuation in column %d:\n%s", width, col, view)
+				}
+			}
 		}
 	}
 	resize(100, 28)
 	view := m.View()
-	mapPart, _, ok := strings.Cut(view, "api  10 agents")
-	if !ok || strings.Count(mapPart, "!") != 5 || strings.Count(mapPart, "?") != 5 {
-		t.Fatalf("expected all ten agent markers for api after resizing:\n%s", view)
+	mapPart, _, ok := strings.Cut(view, "api  13 agents")
+	if !ok || strings.Count(mapPart, "!") != 5 || strings.Count(mapPart, "?") != 8 {
+		t.Fatalf("expected all thirteen agent markers for api after resizing:\n%s", view)
 	}
 	for _, sector := range cfg.Sectors {
 		if !strings.Contains(mapPart, sector.Name) {
