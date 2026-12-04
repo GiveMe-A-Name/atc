@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/state"
@@ -260,9 +261,15 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		cfg.Sectors = append(cfg.Sectors, config.Sector{Name: name})
 	}
 	base := time.Now()
-	for i := range 8 {
+	for i := range 10 {
 		id := fmt.Sprintf("task-%d", i)
-		if err := store.Save(state.Session{ID: id, Sector: "api", Agent: "codex", Title: id, RawState: state.StateAsk, CreatedAt: base.Add(time.Duration(i) * time.Second)}); err != nil {
+		s := state.Session{ID: id, Sector: "api", Agent: "codex", Title: id, CreatedAt: base.Add(time.Duration(i) * time.Second)}
+		if i < 5 {
+			s.SetAsk("")
+		} else {
+			s.SetPerm("")
+		}
+		if err := store.Save(s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,12 +279,27 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		updated, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 		m = updated.(tui.Model)
 	}
-	resize(100, 28)
+	resize(80, 28)
 	m, _ = boardKey(m, "right")
+	for _, width := range []int{80, 104} {
+		resize(width, 28)
+		view := m.View()
+		before, after, ok := strings.Cut(view, "▸ api")
+		first, rest, _ := strings.Cut(after, "\n")
+		second, _, _ := strings.Cut(rest, "\n")
+		left := before[strings.LastIndex(before, "\n")+1:]
+		center, right, separated := strings.Cut(first, "│")
+		if !ok || !strings.Contains(left, "atc") || !strings.Contains(left, "│") ||
+			!separated || !strings.Contains(right, "web") || strings.TrimSpace(center) != "! ! ! ! !" ||
+			strings.TrimSpace(second) != "? ? ? ? ?" {
+			t.Fatalf("at width %d, expected a divider on each side of api and two rows of five markers:\n%s", width, view)
+		}
+	}
+	resize(100, 28)
 	view := m.View()
-	mapPart, _, ok := strings.Cut(view, "api  8 agents")
-	if !ok || !strings.Contains(mapPart, "▸ api") || strings.Count(mapPart, "!") != 8 {
-		t.Fatalf("expected all eight agent markers for api, including wrapped markers:\n%s", view)
+	mapPart, _, ok := strings.Cut(view, "api  10 agents")
+	if !ok || strings.Count(mapPart, "!") != 5 || strings.Count(mapPart, "?") != 5 {
+		t.Fatalf("expected all ten agent markers for api after resizing:\n%s", view)
 	}
 	for _, sector := range cfg.Sectors {
 		if !strings.Contains(mapPart, sector.Name) {
@@ -319,6 +341,35 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 			if strings.Contains(line, "█ ▸ ◈ task-7") && lipgloss.Width(strings.TrimRight(line, " ")) != size[0]-3 {
 				t.Fatalf("card did not extend to the right margin:\n%s", line)
 			}
+		}
+	}
+}
+
+func TestSelectingWideWorkspaceNameKeepsMarkersOnOneLine(t *testing.T) {
+	const name = "👩‍💻👩‍💻hooks"
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		s := state.Session{ID: fmt.Sprint(i), Sector: name, Agent: "codex"}
+		s.SetAsk("")
+		if err := store.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{Sectors: []config.Sector{{Name: "main"}, {Name: name}}}
+	m := tui.New(cfg, "", store)
+	t.Cleanup(m.Close)
+	resized, _ := m.Update(tea.WindowSizeMsg{Width: 104, Height: 24})
+	m = resized.(tui.Model)
+	for _, key := range []string{"1", "2", "enter"} {
+		m, _ = boardKey(m, key)
+		view := ansi.Strip(m.View())
+		_, after, found := strings.Cut(view, name)
+		row, _, _ := strings.Cut(after, "\n")
+		if !found || strings.TrimSpace(row) != "! ! ! ! !" {
+			t.Fatalf("after %q expected all five markers beside %s:\n%s", key, name, view)
 		}
 	}
 }
