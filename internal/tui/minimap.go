@@ -11,6 +11,12 @@ import (
 
 const mapGap = 2
 
+type workspaceCell struct {
+	lines      []string
+	blankLine  string
+	cursorLine int
+}
+
 func mapColumns(width int) int {
 	return max(1, (width+mapGap)/24)
 }
@@ -43,28 +49,26 @@ func (m Model) renderMinimap(width, height int) []string {
 	cols := mapColumns(width)
 	cellWidth := (width - (cols-1)*mapGap) / cols
 	canvas := lipgloss.NewStyle().Background(colCanvas)
-	emptyCell := canvas.Render(strings.Repeat(" ", cellWidth))
 	divider := canvas.Foreground(colDim).Width(mapGap).Align(lipgloss.Right).Render("│")
 	var lines []string
 	activeLine := 0
 	for first := 0; first < len(m.cfg.Sectors); first += cols {
-		var cells [][]string
+		var cells []workspaceCell
 		rowHeight := 0
 		for i := first; i < min(first+cols, len(m.cfg.Sectors)); i++ {
-			cell, cursorLine := m.renderWorkspace(i, cellWidth)
+			cell := m.renderWorkspace(i, cellWidth)
 			if i == m.workspaceIdx {
-				activeLine = len(lines) + cursorLine
+				activeLine = len(lines) + cell.cursorLine
 			}
-			cellLines := strings.Split(cell, "\n")
-			cells = append(cells, cellLines)
-			rowHeight = max(rowHeight, len(cellLines))
+			cells = append(cells, cell)
+			rowHeight = max(rowHeight, len(cell.lines))
 		}
 		parts := make([]string, len(cells))
 		for line := range rowHeight {
 			for col, cell := range cells {
-				parts[col] = emptyCell
-				if line < len(cell) {
-					parts[col] = cell[line]
+				parts[col] = cell.blankLine
+				if line < len(cell.lines) {
+					parts[col] = cell.lines[line]
 				}
 			}
 			lines = append(lines, strings.Join(parts, divider))
@@ -75,7 +79,7 @@ func (m Model) renderMinimap(width, height int) []string {
 	return lines[start:min(start+height, len(lines))]
 }
 
-func (m Model) renderWorkspace(index, width int) (string, int) {
+func (m Model) renderWorkspace(index, width int) workspaceCell {
 	bg, fg := colCanvas, colTitleNorm
 	selected := index == m.workspaceIdx
 	prefix := "  "
@@ -111,7 +115,12 @@ func (m Model) renderWorkspace(index, width int) (string, int) {
 	if selected && m.cardsFocused {
 		cursorLine = m.agentIdx / perLine
 	}
-	return base.Width(width).MaxWidth(width).Render(strings.Join(lines, "\n")), cursorLine
+	cellStyle := base.Width(width).MaxWidth(width)
+	return workspaceCell{
+		lines:      strings.Split(cellStyle.Render(strings.Join(lines, "\n")), "\n"),
+		blankLine:  cellStyle.Render(""),
+		cursorLine: cursorLine,
+	}
 }
 
 func (m Model) mapMarker(task state.Session, style lipgloss.Style) (string, lipgloss.Style) {
