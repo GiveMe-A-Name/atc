@@ -982,11 +982,10 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	case state.StateAsk:
 		barColor = colAskBar
 		tints = askTints
-		reason := s.Reason
-		if reason == "" {
-			reason = "confirm"
+		subText = fmt.Sprintf("! %s · ask", s.Agent)
+		if s.Reason != "" && s.Reason != "confirm" {
+			subText += " · " + s.Reason
 		}
-		subText = fmt.Sprintf("! %s · %s", s.Agent, reason)
 	case state.StatePerm:
 		barColor = colPermBar
 		tints = permTints

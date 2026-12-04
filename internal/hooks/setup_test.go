@@ -13,12 +13,14 @@ import (
 	"github.com/qixuan/atc/internal/hooks"
 )
 
-func TestSetupResumedActivityHooksPreservesOtherCommands(t *testing.T) {
-	for _, tc := range []struct{ agent, path, event string }{
-		{"claude", ".claude/settings.json", "PreToolUse"},
-		{"codex", ".codex/hooks.json", "PreModelRequest"},
+func TestSetupActivityHooksPreservesOtherCommands(t *testing.T) {
+	for _, tc := range []struct{ agent, path, event, matcher string }{
+		{"claude", ".claude/settings.json", "PreToolUse", ""},
+		{"claude", ".claude/settings.json", "PostToolUse", "AskUserQuestion"},
+		{"claude", ".claude/settings.json", "PostToolUseFailure", "AskUserQuestion"},
+		{"codex", ".codex/hooks.json", "PreModelRequest", ""},
 	} {
-		t.Run(tc.agent, func(t *testing.T) {
+		t.Run(tc.agent+"/"+tc.event, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			file := filepath.Join(home, tc.path)
@@ -57,7 +59,7 @@ func TestSetupResumedActivityHooksPreservesOtherCommands(t *testing.T) {
 					commands[group.Matcher] = append(commands[group.Matcher], h.Command)
 				}
 			}
-			want := map[string][]string{"Bash": {audit}, "": {"'/new install/atc'" + args}}
+			want := map[string][]string{"Bash": {audit}, tc.matcher: {"'/new install/atc'" + args}}
 			if !reflect.DeepEqual(commands, want) {
 				t.Fatalf("installed %s commands by matcher: got %v, want %v", tc.event, commands, want)
 			}

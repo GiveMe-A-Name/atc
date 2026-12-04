@@ -132,7 +132,7 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	if strings.Contains(vAfter, "1 ready") || strings.Contains(vAfter, "1 err") || strings.Contains(vAfter, "sweep") {
 		t.Fatalf("top bar still shows status counters or a countdown:\n%s", vAfter)
 	}
-	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · confirm", "│   ? claude · permission", "│   × agy · network", "5 workspaces · 5 agents"} {
+	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · ask", "│   ? claude · permission", "│   × agy · network", "5 workspaces · 5 agents"} {
 		if !strings.Contains(vAfter, want) {
 			t.Fatalf("expected %q in rendered view:\n%s", want, vAfter)
 		}
