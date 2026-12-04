@@ -158,9 +158,9 @@ func TestReconcilePreservesResumableSessionsAsIdleAndPrunesEmpty(t *testing.T) {
 		t.Fatalf("expected all offline resumable cards degraded to idle:\n%s", view)
 	}
 
-	// Closing a dormant session with x -> y must remove it even when no zmx daemon exists.
+	// Closing a dormant session with d -> y must remove it even when no zmx daemon exists.
 	m, _ = boardKey(m, "enter") // focus first card (s1)
-	m, _ = boardKey(m, "x")
+	m, _ = boardKey(m, "d")
 	m, _ = boardKey(m, "y")
 	if _, err := store.Load("s1"); !os.IsNotExist(err) {
 		t.Fatalf("expected closed dormant session s1 deleted, err=%v", err)

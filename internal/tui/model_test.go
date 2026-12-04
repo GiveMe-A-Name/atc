@@ -146,7 +146,7 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 		t.Fatalf("expected session 3 to retain its reported completion and display as idle after inspection: %+v", s3)
 	}
 
-	// Test inline sector creation (N) and removal (X) via persisted config + rendered view.
+	// Test inline sector creation (N) and removal (D) via persisted config + rendered view.
 	newDir := filepath.Join(tmp, "new-proj")
 	if err := os.MkdirAll(newDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -165,9 +165,9 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 		t.Fatalf("expected new-proj sector added and focused, got sectors=%+v", loadedCfg.Sectors)
 	}
 
-	// Remove newly created empty sector with X.
-	um, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
-	m = um.(tui.Model)
+	// Confirm removal of the newly created empty sector.
+	m, _ = boardKey(m, "D")
+	m, _ = boardKey(m, "y")
 	loadedCfg, err = config.LoadFrom(cfgPath)
 	if err != nil {
 		t.Fatalf("LoadFrom after remove: %v", err)
@@ -207,9 +207,9 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	if view := m.View(); !strings.Contains(view, "▸ alpha") || strings.Contains(view, "█ ▸") {
 		t.Fatalf("expected initial focus on map:\n%s", view)
 	}
-	m, cmd := boardKey(m, "x")
+	m, cmd := boardKey(m, "d")
 	if cmd != nil || strings.Contains(m.View(), "Close agent?") {
-		t.Fatal("x on the map acted on a card")
+		t.Fatal("d on the map acted on a card")
 	}
 	m, cmd = boardKey(m, "enter")
 	if cmd != nil {
