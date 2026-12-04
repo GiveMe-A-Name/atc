@@ -113,7 +113,7 @@ func (m Model) renderWorkspace(index int, name string, width, markerCol int) wor
 	prefix := "  "
 	if selected {
 		prefix = "▸ "
-		bg, fg = lipgloss.Color("#221F1C"), colTitleFocus
+		bg, fg = lipgloss.Color("#004440"), lipgloss.Color("#D3FFF2")
 	}
 	base := lipgloss.NewStyle().Background(bg)
 	label := ansi.Hardwrap(prefix+name, width, true)
