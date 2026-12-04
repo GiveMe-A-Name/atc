@@ -254,6 +254,12 @@ func runAddSector(args []string) error {
 	if len(args) >= 2 {
 		alias = args[1]
 	}
+	// Prefer the literal argument, while accepting legacy whitespace-padded CLI paths.
+	if trimmed := strings.TrimSpace(dirPath); trimmed != dirPath {
+		if _, err := os.Stat(config.ExpandPath(dirPath)); os.IsNotExist(err) {
+			dirPath = trimmed
+		}
+	}
 	_, sec, err := config.AddSector(cfgPath, dirPath, alias)
 	if err != nil {
 		return err
@@ -353,7 +359,7 @@ in the exact order declared in config.toml.
 
 Arguments:
   path   Directory path to register (defaults to current directory)
-  name   Optional display alias (defaults to directory basename)
+  name   Optional display alias (defaults to the directory name, adding parent names on conflicts)
 `,
 	"rm": `Usage: atc rm <name>
 
@@ -431,7 +437,7 @@ TUI Keybindings:
   Cards      ↑↓ / k/j select agent · Tab/Shift+Tab cycle agents
              Enter attach · Space mark ready as seen
   Actions    n new agent (1-3 choose, 4/Esc cancel) · d close agent (y confirm, n/Esc cancel)
-             N add workspace · D remove empty workspace (y confirm, n/Esc cancel)
+             N find a workspace folder or enter its path · D remove empty workspace (y confirm, n/Esc cancel)
              Ctrl+/ temp $SHELL · q quit
   Session    Ctrl+\ detach to board · Ctrl+/ temp $SHELL (exit or Ctrl-D returns)
              Ctrl+T minimap (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+T close)

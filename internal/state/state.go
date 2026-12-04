@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
+
 	"time"
 
 	"github.com/qixuan/atc/internal/atomicfile"
@@ -164,25 +164,7 @@ func (st *Store) Path(id string) string {
 	return filepath.Join(st.Dir, id+".json")
 }
 
-// Hook processes and the board can update the same session concurrently. Lock
-// the directory because each save replaces the session file with a new inode.
-func (st *Store) lockWrites() (*os.File, error) {
-	dir, err := os.Open(st.Dir)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		dir.Close()
-		return nil, err
-	}
-	return dir, nil // closing the descriptor releases the lock
-}
+func (st *Store) lockWrites() (*os.File, error) { return atomicfile.LockDir(st.Dir) }
 
 func (st *Store) Save(s Session) error {
 	if err := os.MkdirAll(st.Dir, 0o755); err != nil {

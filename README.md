@@ -21,6 +21,8 @@ go build -o atc ./cmd/atc
 ./atc                         # launch TUI
 ```
 
+On the board, press `N` to search folders under `~/`. Select a match with the arrow keys and press Enter to add it. Paste an absolute or `~/` path to select a folder directly, including hidden or ignored directories. Both the board and `atc add` use the directory name, adding parent names on conflicts (for example, `api` and `personal/api`).
+
 After upgrading ATC, rerun `atc setup-hooks` (and open `/hooks` in Codex to trust newly added hooks).
 
 ## Usage

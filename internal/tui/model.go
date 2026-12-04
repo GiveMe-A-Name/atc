@@ -129,10 +129,10 @@ type Model struct {
 
 	spinIdx int
 
-	mode        mode
-	sectorInput string
-	lastAgent   string
-	statusMsg   string
+	mode      mode
+	picker    *workspacePicker
+	lastAgent string
+	statusMsg string
 
 	pendingDelete deleteDialog
 
@@ -303,6 +303,16 @@ func (m *Model) selectWorkspace(target int) {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case pathChecked:
+		if p := m.picker; p != nil && p == msg.picker && p.query == msg.query {
+			p.pathValid = msg.err == nil
+			if msg.err != nil {
+				p.notice = msg.err.Error()
+			}
+		}
+		return m, nil
+	case directoryBatch:
+		return m.receiveDirectories(msg)
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -433,9 +443,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openShell()
 
 	case "N":
-		m.mode = modeAddSector
-		m.sectorInput = ""
-		return m, nil
+		return m.openWorkspacePicker()
 
 	case "D":
 		if len(m.cfg.Sectors) == 0 {
@@ -548,80 +556,21 @@ func (m *Model) removeSector(sec config.Sector) {
 	if err := m.reloadSessions(); err != nil || !m.canRemoveSector(sec) {
 		return
 	}
-	cfg := m.cfg
 	if m.cfgPath != "" {
-		var err error
-		cfg, err = config.LoadFrom(m.cfgPath)
+		cfg, err := config.RemoveRegisteredSector(m.cfgPath, sec)
 		if err != nil {
 			m.statusMsg = err.Error()
+			if cfg.DefaultAgent != "" {
+				m.cfg = cfg
+				m.clampCursor()
+			}
 			return
 		}
-	}
-	idx := slices.Index(cfg.Sectors, sec)
-	if idx < 0 {
 		m.cfg = cfg
-		m.clampCursor()
-		m.statusMsg = fmt.Sprintf("workspace %q was changed or removed", sec.Name)
-		return
+	} else if idx := slices.Index(m.cfg.Sectors, sec); idx >= 0 {
+		m.cfg.Sectors = slices.Delete(slices.Clone(m.cfg.Sectors), idx, idx+1)
 	}
-	cfg.Sectors = slices.Delete(slices.Clone(cfg.Sectors), idx, idx+1)
-	if m.cfgPath != "" {
-		if err := config.Save(m.cfgPath, cfg); err != nil {
-			m.statusMsg = err.Error()
-			return
-		}
-	}
-	m.cfg = cfg
 	m.clampCursor()
-}
-
-func (m Model) handleAddSectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
-		m.mode = modeNormal
-		m.sectorInput = ""
-		return m, nil
-	case tea.KeyCtrlU:
-		m.sectorInput = ""
-		return m, nil
-	case tea.KeyBackspace:
-		r := []rune(m.sectorInput)
-		if len(r) > 0 {
-			m.sectorInput = string(r[:len(r)-1])
-		}
-		return m, nil
-	case tea.KeyEnter:
-		raw := strings.TrimSpace(m.sectorInput)
-		m.mode = modeNormal
-		m.sectorInput = ""
-		if raw == "" {
-			return m, nil
-		}
-		alias, pathArg := "", raw
-		if idx := strings.Index(raw, ":"); idx > 0 && !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "~") {
-			alias = strings.TrimSpace(raw[:idx])
-			pathArg = strings.TrimSpace(raw[idx+1:])
-		}
-		cfgPath := m.cfgPath
-		if cfgPath == "" {
-			cfgPath = config.ConfigPath()
-		}
-		updated, _, err := config.AddSector(cfgPath, pathArg, alias)
-		if err != nil {
-			m.statusMsg = err.Error()
-			return m, nil
-		}
-		m.cfg = updated
-		m.selectWorkspace(len(m.cfg.Sectors) - 1)
-		return m, nil
-	case tea.KeyRunes:
-		m.sectorInput += string(msg.Runes)
-		return m, nil
-	case tea.KeySpace:
-		m.sectorInput += " "
-		return m, nil
-	}
-	return m, nil
 }
 
 func spawnAgentIndex(lastAgent, defaultAgent string) int {
@@ -982,7 +931,11 @@ func (m Model) View() string {
 	if m.width > 0 && m.width < 8 {
 		pad = 0
 	}
-	return canvas.Padding(1, pad).MaxWidth(w + 2*pad).MaxHeight(h).Render(content)
+	board := canvas.Padding(1, pad).MaxWidth(w + 2*pad).MaxHeight(h).Render(content)
+	if m.mode == modeAddSector {
+		return m.picker.overlay(board, w+2*pad, h)
+	}
+	return board
 }
 
 func countLabel(n int, noun string) string {
@@ -1245,14 +1198,6 @@ func (m Model) renderBottomBar(innerW int) string {
 		prompt := "Tab/h/l select · Enter accept · 1-4 choose · Esc cancel"
 		return lipgloss.NewStyle().Foreground(colDim).Background(colCanvas).
 			Width(innerW).Align(lipgloss.Center).Render(truncateWidth(prompt, innerW))
-	}
-	if m.mode == modeAddSector {
-		prompt := lipgloss.NewStyle().Foreground(colTitleHi).Background(colCanvas).Render("add sector path (or name:path): ") +
-			lipgloss.NewStyle().Foreground(colAskBar).Background(colCanvas).Render(m.sectorInput+"█") +
-			lipgloss.NewStyle().Background(colCanvas).Render("   ") +
-			renderHint("enter", "save") +
-			renderHint("esc", "cancel")
-		return lipgloss.NewStyle().Background(colCanvas).Width(innerW).Render(prompt)
 	}
 
 	if m.statusMsg != "" {

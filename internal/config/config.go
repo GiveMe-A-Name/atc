@@ -1,11 +1,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
@@ -91,14 +94,29 @@ func DefaultConfig() Config {
 	}
 }
 
+func lockConfig(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return atomicfile.LockDir(dir)
+}
+
 func EnsureAndLoad() (Config, string, error) {
 	path := ConfigPath()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		cfg := DefaultConfig()
-		if err := WriteStarter(path, cfg); err != nil {
-			return cfg, path, fmt.Errorf("create starter config: %w", err)
+		lock, err := lockConfig(path)
+		if err != nil {
+			return Config{}, path, err
 		}
-		return cfg.normalize(), path, nil
+		defer lock.Close()
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			cfg := DefaultConfig()
+			if err := WriteStarter(path, cfg); err != nil {
+				return cfg, path, fmt.Errorf("create starter config: %w", err)
+			}
+			return cfg.normalize(), path, nil
+		}
 	}
 	cfg, err := LoadFrom(path)
 	return cfg, path, err
@@ -249,9 +267,14 @@ func (c Config) ResolveAgentEnv(agent string) (set map[string]string, unset []st
 }
 
 func SetAgentProxy(cfgPath, agent, proxyVal string) (Config, error) {
+	lock, err := lockConfig(cfgPath)
+	if err != nil {
+		return Config{}, err
+	}
+	defer lock.Close()
 	cfg, err := LoadFrom(cfgPath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			cfg = DefaultConfig()
 		} else {
 			return cfg, err
@@ -346,10 +369,14 @@ func Save(path string, cfg Config) error {
 		}
 	}
 
-	for _, s := range cfg.Sectors {
+	for _, sector := range cfg.Sectors {
+		if !utf8.ValidString(sector.Name) || !utf8.ValidString(sector.Path) {
+			return errors.New("workspace names and paths must be valid UTF-8 for config.toml")
+		}
 		b.WriteString("\n[[sectors]]\n")
-		fmt.Fprintf(&b, "name = %q\n", s.Name)
-		fmt.Fprintf(&b, "path = %q\n", s.Path)
+		if err := toml.NewEncoder(&b).Encode(sector); err != nil {
+			return err
+		}
 	}
 	return atomicfile.Write(path, []byte(b.String()), 0o644)
 }
@@ -358,40 +385,64 @@ func WriteStarter(path string, cfg Config) error {
 	return Save(path, cfg)
 }
 
+// ResolveWorkspaceDir returns the exact existing directory used for validation and registration.
+func ResolveWorkspaceDir(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("workspace path is empty")
+	}
+	abs, err := filepath.Abs(ExpandPath(path))
+	if err != nil {
+		return "", fmt.Errorf("invalid path: %w", err)
+	}
+	info, err := os.Stat(abs)
+	if os.IsNotExist(err) {
+		return "", fmt.Errorf("path not found: %s", abs)
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("not a directory: %s", abs)
+	}
+	return abs, nil
+}
+
 // AddSector validates dirPath, appends a new sector to config at cfgPath, and persists atomically.
 func AddSector(cfgPath, dirPath, alias string) (Config, Sector, error) {
+	lock, err := lockConfig(cfgPath)
+	if err != nil {
+		return Config{}, Sector{}, err
+	}
+	defer lock.Close()
 	cfg, err := LoadFrom(cfgPath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			cfg = DefaultConfig()
 		} else {
 			return cfg, Sector{}, err
 		}
 	}
-	expanded := ExpandPath(strings.TrimSpace(dirPath))
-	absPath, err := filepath.Abs(expanded)
+	absPath, err := ResolveWorkspaceDir(dirPath)
 	if err != nil {
-		return cfg, Sector{}, fmt.Errorf("invalid path: %w", err)
-	}
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return cfg, Sector{}, fmt.Errorf("path not found: %s", absPath)
-	}
-	if !info.IsDir() {
-		return cfg, Sector{}, fmt.Errorf("not a directory: %s", absPath)
+		return cfg, Sector{}, err
 	}
 
+	names := make(map[string]bool, len(cfg.Sectors))
+	for _, s := range cfg.Sectors {
+		if filepath.Clean(s.Path) == absPath {
+			return cfg, Sector{}, fmt.Errorf("path already registered as %q", s.Name)
+		}
+		names[s.Name] = true
+	}
 	name := strings.TrimSpace(alias)
 	if name == "" {
 		name = filepath.Base(absPath)
+		for parent := filepath.Dir(absPath); names[name] && name != absPath; parent = filepath.Dir(parent) {
+			name = filepath.Join(filepath.Base(parent), name)
+		}
 	}
-	for _, s := range cfg.Sectors {
-		if s.Name == name {
-			return cfg, Sector{}, fmt.Errorf("sector %q already exists", name)
-		}
-		if s.Path == absPath {
-			return cfg, Sector{}, fmt.Errorf("path already registered as %q", s.Name)
-		}
+	if names[name] {
+		return cfg, Sector{}, fmt.Errorf("sector %q already exists", name)
 	}
 
 	sec := Sector{Name: name, Path: absPath}
@@ -404,6 +455,20 @@ func AddSector(cfgPath, dirPath, alias string) (Config, Sector, error) {
 
 // RemoveSector removes a sector by name from config at cfgPath and persists atomically.
 func RemoveSector(cfgPath, name string) (Config, error) {
+	return removeSector(cfgPath, name, nil)
+}
+
+// RemoveRegisteredSector checks the registration again while holding the write lock.
+func RemoveRegisteredSector(cfgPath string, expected Sector) (Config, error) {
+	return removeSector(cfgPath, expected.Name, &expected)
+}
+
+func removeSector(cfgPath, name string, expected *Sector) (Config, error) {
+	lock, err := lockConfig(cfgPath)
+	if err != nil {
+		return Config{}, err
+	}
+	defer lock.Close()
 	cfg, err := LoadFrom(cfgPath)
 	if err != nil {
 		return cfg, err
@@ -415,12 +480,16 @@ func RemoveSector(cfgPath, name string) (Config, error) {
 			break
 		}
 	}
+	if expected != nil && (idx < 0 || cfg.Sectors[idx] != *expected) {
+		return cfg, fmt.Errorf("workspace %q was changed or removed", name)
+	}
 	if idx < 0 {
 		return cfg, fmt.Errorf("sector %q not found", name)
 	}
-	cfg.Sectors = append(cfg.Sectors[:idx], cfg.Sectors[idx+1:]...)
-	if err := Save(cfgPath, cfg); err != nil {
+	updated := cfg
+	updated.Sectors = slices.Delete(slices.Clone(cfg.Sectors), idx, idx+1)
+	if err := Save(cfgPath, updated); err != nil {
 		return cfg, err
 	}
-	return cfg.normalize(), nil
+	return updated.normalize(), nil
 }
