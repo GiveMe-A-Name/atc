@@ -34,9 +34,11 @@ type sessionMinimap struct {
 
 func (e *sessionExec) showMinimap() error {
 	m := sessionMinimap{board: e.board, current: e.sessionID, out: e.stdout}
-	if err := m.board.reloadSessions(); err != nil {
+	sessions, err := m.board.store.LoadAll()
+	if err != nil {
 		return err
 	}
+	m.board.setSessions(sessions)
 	for i := range m.board.cfg.Sectors {
 		m.agentCount += len(m.board.sectorTasks(i))
 	}
@@ -65,7 +67,7 @@ func (e *sessionExec) showMinimap() error {
 	if err := m.paint(); err != nil {
 		return err
 	}
-	_, err := tea.NewProgram(&m, tea.WithInput(e.stdin), tea.WithOutput(m.out), tea.WithContext(ctx), tea.WithoutRenderer()).Run()
+	_, err = tea.NewProgram(&m, tea.WithInput(e.stdin), tea.WithOutput(m.out), tea.WithContext(ctx), tea.WithoutRenderer()).Run()
 	if ctx.Err() != nil {
 		return nil
 	}

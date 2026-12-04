@@ -1,7 +1,6 @@
 package state
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,8 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/fsnotify/fsnotify"
 
 	"github.com/qixuan/atc/internal/atomicfile"
 )
@@ -205,7 +202,9 @@ func (st *Store) save(s Session) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(st.Path(s.ID), data, 0o600)
+	return st.commitChange(data, func() error {
+		return atomicfile.Write(st.Path(s.ID), data, 0o600)
+	})
 }
 
 func (st *Store) Load(id string) (Session, error) {
@@ -229,7 +228,12 @@ func (st *Store) Delete(id string) error {
 		return err
 	}
 	defer lock.Close()
-	err = os.Remove(st.Path(id))
+	// A JSON string names a removed session. An object carries an updated session.
+	data, err := json.Marshal(id)
+	if err != nil {
+		return err
+	}
+	err = st.commitChange(data, func() error { return os.Remove(st.Path(id)) })
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -282,52 +286,15 @@ func (st *Store) LoadAll() ([]Session, error) {
 		}
 		out = append(out, s)
 	}
+	sortSessions(out)
+	return out, nil
+}
+
+func sortSessions(out []Session) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
 			return out[i].ID < out[j].ID
 		}
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
-	return out, nil
-}
-
-func (st *Store) Watch(ctx context.Context) (<-chan struct{}, error) {
-	if err := os.MkdirAll(st.Dir, 0o755); err != nil {
-		return nil, err
-	}
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		return nil, err
-	}
-	if err := w.Add(st.Dir); err != nil {
-		w.Close()
-		return nil, err
-	}
-	ch := make(chan struct{}, 1)
-	go func() {
-		defer w.Close()
-		defer close(ch)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case ev, ok := <-w.Events:
-				if !ok {
-					return
-				}
-				if !strings.HasSuffix(ev.Name, ".json") {
-					continue
-				}
-				select {
-				case ch <- struct{}{}:
-				default:
-				}
-			case _, ok := <-w.Errors:
-				if !ok {
-					return
-				}
-			}
-		}
-	}()
-	return ch, nil
 }
