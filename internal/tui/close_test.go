@@ -48,7 +48,6 @@ func newCloseTestModel(t *testing.T) (tui.Model, *state.Store, string) {
 	cfg := config.Config{Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}}}
 	m := tui.New(cfg, "", store)
 	t.Cleanup(m.Close)
-	m, _ = boardKey(m, "enter")
 	return m, store, logPath
 }
 
@@ -243,7 +242,7 @@ func TestRemoveWorkspaceConfirmation(t *testing.T) {
 	}
 	m := tui.New(cfg, cfgPath, store)
 	defer m.Close()
-	m, _ = boardKey(m, "tab")
+	m, _ = boardKey(m, "right")
 	assertSectors := func(want []config.Sector) {
 		t.Helper()
 		got, err := config.LoadFrom(cfgPath)
@@ -256,7 +255,7 @@ func TestRemoveWorkspaceConfirmation(t *testing.T) {
 	}
 
 	m, _ = boardKey(m, "X")
-	if !strings.Contains(m.View(), "▸ target") {
+	if !strings.Contains(m.View(), "▸ 2 target") {
 		t.Fatalf("old X binding acted on target:\n%s", m.View())
 	}
 	for _, keys := range [][]string{{"right", "enter"}, {"esc"}, {"n"}} {
@@ -272,7 +271,7 @@ func TestRemoveWorkspaceConfirmation(t *testing.T) {
 		for _, key := range keys {
 			m, _ = boardKey(m, key)
 		}
-		if !strings.Contains(m.View(), "▸ target") {
+		if !strings.Contains(m.View(), "▸ 2 target") {
 			t.Fatalf("%v did not return to the selected workspace:\n%s", keys, m.View())
 		}
 		assertSectors(cfg.Sectors)
@@ -301,7 +300,7 @@ func TestRemoveWorkspaceConfirmation(t *testing.T) {
 	m, _ = boardKey(m, "D")
 	m, _ = boardKey(m, "enter")
 	assertSectors(cfg.Sectors[:1])
-	if !strings.Contains(m.View(), "▸ keep") {
+	if !strings.Contains(m.View(), "▸ 1 keep") {
 		t.Fatalf("expected focus on remaining workspace:\n%s", m.View())
 	}
 	if _, err := os.Stat(cfg.Sectors[1].Path); err != nil {

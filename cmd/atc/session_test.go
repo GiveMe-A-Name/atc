@@ -159,11 +159,7 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	}
 	key("\x1c")
 	expect("Test hook ownership")
-	// The first Ctrl+backslash detaches zmx. The next one returns to the map.
-	key("\x1c")
-	expect("hjkl")
-	key("\r")
-	expect(`Ctrl+\`)
+	// A single Enter reattaches to the selected card after detach.
 	key("\r")
 	expect("AGENT-ONLINE:value with spaces")
 	key("hello\r")
@@ -975,9 +971,7 @@ done
 		t.Fatalf("expected lazy resume (no spawn before Enter), got invocations:\n%s", invBefore)
 	}
 
-	// 4. Press Enter to focus card, then Enter again to lazily resume with --extra-flag + --resume + env.
-	key2("\r")
-	expect2(`Ctrl+\`)
+	// 4. Press Enter on the initially selected card to resume with --extra-flag + --resume + env.
 	key2("\r")
 	expect2("RESUMED:--extra-flag:claude-real-id-42:preserved-env")
 	key2("ping\r")

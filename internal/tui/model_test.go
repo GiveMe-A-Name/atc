@@ -96,26 +96,12 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 		t.Fatalf("expected vertical overflow indicator '↓ +' in compact viewport:\n%s", vBefore)
 	}
 
-	// All five workspaces are on the map. Vertical movement follows the visual column.
+	// All workspaces stay visible while navigating their cards.
 	for _, name := range []string{"alpha", "beta", "gamma", "delta", "eps"} {
 		if !strings.Contains(vBefore, name) {
 			t.Fatalf("workspace %q missing on initial map:\n%s", name, vBefore)
 		}
 	}
-	m, _ = boardKey(m, "j")
-	for _, key := range []string{"h", "l", "j"} {
-		m, _ = boardKey(m, key) // edges of the incomplete last row
-	}
-	if v := m.View(); !strings.Contains(v, "▸ eps") || strings.Contains(v, "t1") {
-		t.Fatalf("expected empty workspace eps below alpha:\n%s", v)
-	}
-	m, _ = boardKey(m, "k")
-	m, _ = boardKey(m, "l")
-	if v := m.View(); !strings.Contains(v, "▸ beta") {
-		t.Fatalf("expected beta to the right of alpha:\n%s", v)
-	}
-	m, _ = boardKey(m, "h")
-	m, _ = boardKey(m, "enter")
 	for range 4 {
 		m, _ = boardKey(m, "j")
 	}
@@ -125,7 +111,6 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	um, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 36}) // tall enough to show all 5
 	m = um.(tui.Model)
 
-	m, _ = boardKey(m, `ctrl+\`) // leave every card unfocused
 	// A normal animation tick advances the working marker only.
 	um, _ = m.Update(tui.TickMsg{})
 	m = um.(tui.Model)
@@ -134,7 +119,7 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	if strings.Contains(vAfter, "1 ready") || strings.Contains(vAfter, "1 err") || strings.Contains(vAfter, "sweep") {
 		t.Fatalf("top bar still shows status counters or a countdown:\n%s", vAfter)
 	}
-	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · ask", "│   ? claude · permission", "│   × agy · network", "5 workspaces · 5 agents"} {
+	for _, want := range []string{"⠙ ! ✓ ? ×", "▌   ✓ agy · ready", "│   ! codex · ask", "│   ? claude · permission", "█   × agy · network", "5 workspaces · 5 agents"} {
 		if !strings.Contains(vAfter, want) {
 			t.Fatalf("expected %q in rendered view:\n%s", want, vAfter)
 		}
@@ -163,7 +148,7 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom: %v", err)
 	}
-	if len(loadedCfg.Sectors) != 6 || loadedCfg.Sectors[5].Name != "new-proj" || !strings.Contains(m.View(), "▸ new-proj") {
+	if len(loadedCfg.Sectors) != 6 || loadedCfg.Sectors[5].Name != "new-proj" || !strings.Contains(m.View(), "▸ 6 new-proj") {
 		t.Fatalf("expected new-proj sector added and focused, got sectors=%+v", loadedCfg.Sectors)
 	}
 
@@ -206,20 +191,9 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = um.(tui.Model)
 
-	if view := m.View(); !strings.Contains(view, "▸ alpha") || strings.Contains(view, "█ ▸") {
-		t.Fatalf("expected initial focus on map:\n%s", view)
-	}
-	m, cmd := boardKey(m, "d")
-	if cmd != nil || strings.Contains(m.View(), "Close agent?") {
-		t.Fatal("d on the map acted on a card")
-	}
-	m, cmd = boardKey(m, "enter")
-	if cmd != nil {
-		t.Fatal("Enter on the map started an external command")
-	}
 	view1 := m.View()
-	if !strings.Contains(view1, "█ ▸ ✻ task-one") {
-		t.Fatalf("expected claude task-one focused after Enter:\n%s", view1)
+	if !strings.Contains(view1, "▸ 1 alpha") || !strings.Contains(view1, "█ ▸ ✻ task-one") {
+		t.Fatalf("expected active workspace and first card on startup:\n%s", view1)
 	}
 	for _, want := range []string{"✻", "◈", "✦"} {
 		if !strings.Contains(view1, want) {
@@ -243,12 +217,8 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 		t.Fatalf("only the idle card should have the cursor:\n%s", view2)
 	}
 	m, _ = boardKey(m, `ctrl+\`)
-	if !strings.Contains(m.View(), "▸ alpha") || strings.Contains(m.View(), "█ ▸") {
-		t.Fatal("Ctrl+backslash did not return focus to the map")
-	}
-	m, _ = boardKey(m, "enter")
-	if !strings.Contains(m.View(), "█ ▸ ✻ task-one") {
-		t.Fatal("re-entering the workspace did not select its first card")
+	if !strings.Contains(m.View(), "█ ▸ ◈") {
+		t.Fatal("Ctrl+backslash moved focus away from the current card on the board")
 	}
 }
 
@@ -286,7 +256,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		resize(width, 28)
 		view := ansi.Strip(m.View())
 		lines := strings.Split(view, "\n")
-		top := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "▸ api") })
+		top := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "▸ 2 api") })
 		if top < 0 || top+2 >= len(lines) {
 			t.Fatalf("at width %d, missing wrapped api workspace:\n%s", width, view)
 		}
@@ -295,7 +265,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 			t.Fatalf("at width %d, expected neighboring names on the first line:\n%s", width, view)
 		}
 		label, tail, found := strings.Cut(header[1], "! ! ! ! !")
-		if !found || strings.TrimSpace(label) != "▸ api" || strings.TrimSpace(tail) != "" {
+		if !found || strings.TrimSpace(label) != "▸ 2 api" || strings.TrimSpace(tail) != "" {
 			t.Fatalf("at width %d, expected five markers beside api:\n%s", width, view)
 		}
 		for i, want := range []string{"? ? ? ? ?", "? ? ?"} {
@@ -326,7 +296,7 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		}
 	}
 	for _, step := range []struct{ key, focus string }{
-		{"9", "▸ worker"}, {"tab", "▸ cli"}, {"2", "▸ api"},
+		{"9", "▸ 9 worker"}, {"right", "▸ cli"}, {"2", "█ ▸ ◈ task-0"},
 	} {
 		m, _ = boardKey(m, step.key)
 		if view := m.View(); !strings.Contains(view, step.focus) {
@@ -334,16 +304,14 @@ func TestMapReflowsWithTerminalAndKeepsAgentOrder(t *testing.T) {
 		}
 	}
 	m, _ = boardKey(m, "j")
-	if !strings.Contains(m.View(), "▸ mobile") {
-		t.Fatal("expected mobile directly below api in four-column map")
+	if !strings.Contains(m.View(), "█ ▸ ◈ task-1") {
+		t.Fatal("expected the second api card in the four-column map")
 	}
 	resize(52, 22)
 	m, _ = boardKey(m, "k")
-	if !strings.Contains(m.View(), "▸ docs") {
-		t.Fatalf("expected docs directly above mobile after reflow to two columns:\n%s", m.View())
+	if !strings.Contains(m.View(), "█ ▸ ◈ task-0") {
+		t.Fatalf("expected the first api card after reflow to two columns:\n%s", m.View())
 	}
-	m, _ = boardKey(m, "k") // api
-	m, _ = boardKey(m, "enter")
 	for range 7 {
 		m, _ = boardKey(m, "j")
 	}
@@ -382,7 +350,7 @@ func TestSelectingWideWorkspaceNameKeepsMarkersOnOneLine(t *testing.T) {
 	t.Cleanup(m.Close)
 	resized, _ := m.Update(tea.WindowSizeMsg{Width: 104, Height: 24})
 	m = resized.(tui.Model)
-	for _, key := range []string{"1", "2", "enter"} {
+	for _, key := range []string{"1", "2", "down"} {
 		m, _ = boardKey(m, key)
 		view := ansi.Strip(m.View())
 		_, after, found := strings.Cut(view, name)
@@ -416,22 +384,13 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(tui.Model) // four workspaces on the first row, epsilon below alpha
 	for _, step := range []struct{ key, focus string }{
-		{"enter", "▸ alpha"}, // empty workspace
-		{"shift+tab", "▸ epsilon"}, {"tab", "▸ alpha"},
-		{"l", "▸ beta"}, {"tab", "▸ gamma"}, {"down", "▸ gamma"},
-		{"shift+tab", "▸ beta"},
-		{"down", "█ ▸ ◈ first"}, // no workspace directly below beta
-		{"up", "▸ beta"}, {"j", "█ ▸ ◈ first"},
+		{"enter", "empty · press n"}, {"down", "▸ 1 alpha"}, {"shift+tab", "▸ 1 alpha"},
+		{"l", "█ ▸ ◈ first"}, {"up", "█ ▸ ◈ first"},
 		{"shift+tab", "█ ▸ ◈ second"}, {"tab", "█ ▸ ◈ first"},
 		{"tab", "█ ▸ ◈ second"}, {"down", "█ ▸ ◈ second"},
-		{"k", "█ ▸ ◈ first"}, {"k", "▸ beta"},
-		{"h", "▸ alpha"}, {"j", "▸ epsilon"}, {"j", "█ ▸ ◈ last-row"},
-		{"tab", "█ ▸ ◈ last-row"}, {`ctrl+\`, "▸ epsilon"},
-		{"2", "▸ beta"}, {"9", "▸ epsilon"}, // map focus, including a jump past the end
-		{"2", "▸ beta"}, {"enter", "█ ▸ ◈ first"}, {"j", "█ ▸ ◈ second"},
+		{"k", "█ ▸ ◈ first"}, {"k", "█ ▸ ◈ first"}, {"j", "█ ▸ ◈ second"},
 		{"2", "█ ▸ ◈ first"}, {"9", "█ ▸ ◈ last-row"}, // first card, even on a repeated workspace
-		{"3", "▸ gamma"}, // an empty target returns focus to the map
-		{"1", "▸ alpha"}, {"5", "▸ epsilon"},
+		{"3", "▸ 3 gamma"}, {"5", "█ ▸ ◈ last-row"},
 	} {
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, step.key)
@@ -439,18 +398,14 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 			t.Fatalf("after %q expected %q without launching an agent:\n%s", step.key, step.focus, m.View())
 		}
 	}
-	m, _ = boardKey(m, "enter")
 	if err := store.Delete("3"); err != nil {
 		t.Fatal(err)
 	}
 	updated, _ = m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
-	if !strings.Contains(m.View(), "▸ epsilon") {
-		t.Fatal("expected map focus after the last card disappeared")
-	}
 	m, _ = boardKey(m, "tab")
-	if !strings.Contains(m.View(), "▸ alpha") {
-		t.Fatal("Tab did not cycle workspaces after the last card disappeared")
+	if view := m.View(); !strings.Contains(view, "▸ 5 epsilon") || !strings.Contains(view, "empty · press n") {
+		t.Fatalf("expected to stay in the empty workspace after the last card disappeared:\n%s", view)
 	}
 }
 
@@ -473,16 +428,28 @@ func TestHorizontalKeysSwitchWorkspacesFromCards(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 52, Height: 30}) // web starts a new map row
 	m = updated.(tui.Model)
 	for _, step := range []struct{ key, focus string }{
-		{"2", "▸ api"}, {"enter", "█ ▸ ◈ api-1"}, {"down", "█ ▸ ◈ api-2"},
+		{"2", "█ ▸ ◈ api-1"}, {"down", "█ ▸ ◈ api-2"},
 		{"right", "█ ▸ ◈ web-1"}, {"down", "█ ▸ ◈ web-2"},
 		{"right", "█ ▸ ◈ web-2"}, // no workspace beyond web
 		{"left", "█ ▸ ◈ api-1"}, {"l", "█ ▸ ◈ web-1"}, {"h", "█ ▸ ◈ api-1"},
-		{"left", "▸ empty"}, {"right", "▸ api"}, // an empty target returns focus to the map
+		{"left", "▸ 1 empty"}, {"right", "█ ▸ ◈ api-1"},
 	} {
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, step.key)
 		if cmd != nil || !strings.Contains(m.View(), step.focus) {
 			t.Fatalf("after %q expected %q without launching an agent:\n%s", step.key, step.focus, m.View())
 		}
+	}
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 52, Height: 9})
+	m = updated.(tui.Model)
+	m, _ = boardKey(m, "right")
+	if view := m.View(); !strings.Contains(view, "web  2 agents") || !strings.Contains(view, "█ ▸ ◈ web-1") {
+		t.Fatalf("expected the active workspace and card in a short terminal:\n%s", view)
+	}
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 52, Height: 7})
+	m = updated.(tui.Model)
+	m, _ = boardKey(m, "down")
+	if view := m.View(); !strings.Contains(view, "█ ▸ ◈ web-2") {
+		t.Fatalf("expected the selected card to remain visible with one body row:\n%s", view)
 	}
 }
