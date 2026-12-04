@@ -52,9 +52,12 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		if !isCodexForegroundRequest(payload) {
 			return res, nil
 		}
-	case agent == "claude" && strings.EqualFold(event, "PreToolUse"):
-		if payload == nil || firstString(payload, "agent_id") != "" {
-			return res, nil
+	case agent == "claude":
+		switch strings.ToLower(event) {
+		case "pretooluse", "posttooluse", "posttoolusefailure":
+			if payload == nil || firstString(payload, "agent_id") != "" {
+				return res, nil
+			}
 		}
 	}
 	now := time.Now()
@@ -124,8 +127,15 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 		}
 		s.SetErr(reason)
 		return
-	case "perm", "permission", "permissionrequest":
+	case "perm", "permission":
 		s.SetPerm("permission")
+		return
+	case "permissionrequest":
+		if agent == "claude" {
+			applyClaudePermission(s, payload)
+		} else {
+			s.SetPerm("permission")
+		}
 		return
 	case "ask", "confirm":
 		s.SetAsk("confirm")
@@ -141,15 +151,23 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 	case "claude":
 		switch ev {
 		case "pretooluse":
-			s.ResumeIfCompleted()
+			if nestedToolName(payload) == "AskUserQuestion" {
+				s.SetAsk(claudeQuestionPreview(payload))
+			} else {
+				s.ResumeIfCompleted()
+			}
+		case "posttooluse", "posttoolusefailure":
+			if nestedToolName(payload) == "AskUserQuestion" && s.RawState == state.StateAsk {
+				s.SetWorking()
+			}
 		case "notification":
 			ntype := strings.ToLower(firstString(payload, "notification_type", "type", "matcher", "message"))
 			if strings.Contains(ntype, "error") || strings.Contains(ntype, "fail") {
 				s.SetErr(classifyErrorReason(ntype))
 			} else if strings.Contains(ntype, "permission") {
-				s.SetPerm("permission")
-			} else if strings.EqualFold(firstString(payload, "notification_type", "type", "matcher"), "elicitation_dialog") {
-				s.SetAsk("confirm")
+				applyClaudePermission(s, payload)
+			} else if ntype == "elicitation_dialog" && s.RawState != state.StateAsk {
+				s.SetAsk(singleLinePreview(stripTerminalControls(firstString(payload, "message"))))
 			}
 		case "stop":
 			// Claude reports in-flight work separately from future scheduled wakeups.
@@ -225,6 +243,32 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			}
 		}
 	}
+}
+
+// Claude uses permission prompts for both tool approvals and questions. A
+// reminder without a tool name must not replace a more specific pending ask.
+func applyClaudePermission(s *state.Session, payload map[string]any) {
+	tool := nestedToolName(payload)
+	if tool == "AskUserQuestion" {
+		if preview := claudeQuestionPreview(payload); preview != "" || s.RawState != state.StateAsk {
+			s.SetAsk(preview)
+		}
+	} else if tool != "" || s.RawState != state.StateAsk {
+		s.SetPerm("permission")
+	}
+}
+
+func claudeQuestionPreview(payload map[string]any) string {
+	input, _ := payload["tool_input"].(map[string]any)
+	questions, _ := input["questions"].([]any)
+	var parts []string
+	for _, item := range questions {
+		q, _ := item.(map[string]any)
+		if text := firstString(q, "question"); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return singleLinePreview(stripTerminalControls(strings.Join(parts, " · ")))
 }
 
 func isCodexForegroundRequest(payload map[string]any) bool {

@@ -78,6 +78,8 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 	}{
 		{"UserPromptSubmit", ""},
 		{"PreToolUse", ""},
+		{"PostToolUse", "AskUserQuestion"},
+		{"PostToolUseFailure", "AskUserQuestion"},
 		{"PermissionRequest", ""},
 		{"Notification", "permission_prompt|elicitation_dialog"},
 		{"Stop", ""},

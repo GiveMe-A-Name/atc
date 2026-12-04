@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	maxReplySummaryRunes = 40
-	maxTranscriptTail    = 256 * 1024
+	maxPreviewRunes   = 40
+	maxTranscriptTail = 256 * 1024
 )
 
 var (
@@ -270,9 +270,8 @@ func isToolResultOnly(content any) bool {
 	return sawToolResult
 }
 
-func summaryFromReply(raw string) string {
-	raw = ansi.Strip(raw)
-	raw = strings.Map(func(r rune) rune {
+func stripTerminalControls(raw string) string {
+	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return r
 		}
@@ -280,7 +279,11 @@ func summaryFromReply(raw string) string {
 			return -1
 		}
 		return r
-	}, raw)
+	}, ansi.Strip(raw))
+}
+
+func summaryFromReply(raw string) string {
+	raw = stripTerminalControls(raw)
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\r", "\n")
 	raw = strings.TrimSpace(raw)
@@ -322,15 +325,16 @@ func summaryFromReply(raw string) string {
 	if len(parts) == 0 {
 		parts = fallback
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	joined := strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
+	return singleLinePreview(strings.Join(parts, " "))
+}
+
+func singleLinePreview(text string) string {
+	joined := strings.Join(strings.Fields(text), " ")
 	runes := []rune(joined)
-	if len(runes) <= maxReplySummaryRunes {
+	if len(runes) <= maxPreviewRunes {
 		return joined
 	}
-	return strings.TrimRight(string(runes[:maxReplySummaryRunes]), " ") + "..."
+	return strings.TrimRight(string(runes[:maxPreviewRunes]), " ") + "..."
 }
 
 func cleanReplyLine(line string) (string, bool) {

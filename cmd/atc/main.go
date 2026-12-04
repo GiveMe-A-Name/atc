@@ -436,7 +436,7 @@ Status Indicators (hook-driven; zmx tracks liveness):
   –  idle       Newly opened or inspected
   ⠋  working    Actively running a turn
   ✓  ready      New result; highlighted until seen
-  !  confirm    Needs user confirmation
+  !  ask        Waiting for an answer or confirmation
   ?  perm       Waiting on permission approval
   ×  err        Error or failed turn
 
