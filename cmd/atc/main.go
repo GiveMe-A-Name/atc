@@ -440,7 +440,8 @@ TUI Keybindings:
              N find a workspace folder or enter its path · D remove empty workspace (y confirm, n/Esc cancel)
              Ctrl+/ temp $SHELL · q quit
   Session    Ctrl+\ detach to board · Ctrl+/ temp $SHELL (exit or Ctrl-D returns)
-             Ctrl+T minimap (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+T close)
+             Ctrl+; live map (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+; close)
+             Ctrl+; requires extended terminal key reporting
 
 Status Indicators (hook-driven; zmx tracks liveness):
   –  idle       Newly opened or inspected

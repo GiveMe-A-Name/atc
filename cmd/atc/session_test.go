@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -357,8 +358,8 @@ done
 // Exercise opening a temporary shell from inside a live agent session using
 // both legacy Ctrl+/ (0x1f) and Kitty CSI u (\x1b[47;5u), returning directly
 // to the same agent session on exit, and falling back cleanly to the board if
-// the agent exits while the temporary shell is open. Also verify Ctrl+T inspection
-// and draft recovery in the presence of a completed sibling.
+// the agent exits while the temporary shell is open. Also verify Ctrl+; inspection,
+// live hook updates, and draft recovery in the presence of a completed sibling.
 func TestAgentSessionShortcutRoundTrips(t *testing.T) {
 	if _, err := exec.LookPath("zmx"); err != nil {
 		t.Skip("requires zmx")
@@ -568,17 +569,17 @@ done
 	expect("New agent")
 	key("1")
 	expect("AGENT-UP:")
-	// Hooks can arrive after attachment; opening the map must see them.
-	for _, event := range []struct{ name, payload string }{
-		{"UserPromptSubmit", `{"prompt":"Fix token refresh race"}`},
-		{"Stop", `{"last_assistant_message":"Concurrent requests share one refresh."}`},
-	} {
-		hook := exec.CommandContext(ctx, bin, "hook", "--session", first, "claude", event.name)
-		hook.Stdin = strings.NewReader(event.payload)
+	emitHook := func(name, payload string) {
+		t.Helper()
+		hook := exec.CommandContext(ctx, bin, "hook", "--session", first, "claude", name)
+		hook.Stdin = strings.NewReader(payload)
 		if out, err := hook.CombinedOutput(); err != nil {
 			t.Fatalf("hook: %v: %s", err, out)
 		}
 	}
+	// Hooks can arrive after attachment; opening the map must see them.
+	emitHook("UserPromptSubmit", `{"prompt":"Fix token refresh race"}`)
+	emitHook("Stop", `{"last_assistant_message":"Concurrent requests share one refresh."}`)
 	// These sibling workspace records arrive after attachment. The map uses
 	// the persisted snapshot and must keep the attached session pinned.
 	for _, s := range []state.Session{
@@ -590,12 +591,17 @@ done
 			t.Fatal(err)
 		}
 	}
-	key("unfinished")
-	expect("unfinished")
-	key("\x14")
-	opened := ansi.Strip(expect("Esc close"))
+	const mapKey = "\x1b[59;5u"
+	const mapKeyMOK = "\x1b[27;5;59~"
+	key("unfinished;")
+	expect("unfinished;")
+	key(mapKey)
+	opened := ansi.Strip(expect("Esc/Ctrl+; close"))
 	if !strings.Contains(opened, "▸[–]") {
 		t.Fatalf("expected focus on current session: %q", opened)
+	}
+	if !strings.Contains(opened, "╭"+strings.Repeat("─", 61)+"╮") {
+		t.Fatalf("expected a 63-column map including the border: %q", opened)
 	}
 	// From the second column, down preserves the column, then clamps to
 	// the only session in docs. Empty workspaces are selectable as well.
@@ -618,15 +624,31 @@ done
 	expect("▸[–]")
 	key("\x1b[D")
 	inspected := ansi.Strip(expect("Concurrent requests share one refresh."))
-	for _, want := range []string{"▸ ✓", "[–]", "✻", "Fix token refresh race", "claude · ready"} {
+	if !strings.Contains(inspected, "Esc/Ctrl+; close") {
+		inspected += ansi.Strip(expect("Esc/Ctrl+; close"))
+	}
+	for _, want := range []string{"▸ ✓", "[–]", "✻", "Fix token refresh race", "claude · ready", "Updated now", project} {
 		if !strings.Contains(inspected, want) {
 			t.Fatalf("missing %q on inspection: %q", want, inspected)
 		}
 	}
-	key("\x14")
-	expect("unfinished")
+	// Stay on the same marker while it starts work and receives a new result.
+	emitHook("UserPromptSubmit", `{"prompt":"Fix token refresh race"}`)
+	spinner := regexp.MustCompile(`▸ [⠋⠙⠸⠴⠦⠇]`)
+	frame := spinner.FindString(ansi.Strip(expect("claude · working")))
+	if frame == "" {
+		t.Fatal("expected a working marker on the selected session")
+	}
+	next := spinner.FindString(ansi.Strip(expect("claude · working")))
+	if next == "" || next == frame {
+		t.Fatalf("working marker did not animate: %q then %q", frame, next)
+	}
+	emitHook("Stop", `{"last_assistant_message":"Verified under concurrent load."}`)
+	expect("Verified under concurrent load.")
+	key(mapKeyMOK)
+	expect("unfinished;")
 	key("-draft\r")
-	expect("AGENT-ECHO:unfinished-draft:")
+	expect("AGENT-ECHO:unfinished;-draft:")
 	sibling, err := store.Load(first)
 	if err != nil || sibling.SeenAfterComplete {
 		t.Fatalf("inspection changed unread state: %+v, %v", sibling, err)
@@ -637,13 +659,25 @@ done
 	if err := pty.Setsize(tty, &pty.Winsize{Rows: 12, Cols: 25}); err != nil {
 		t.Fatal(err)
 	}
-	key("\x14")
-	expect("↑↓ ws")
+	key(mapKeyMOK)
+	narrow := ansi.Strip(expect("↑↓ ws"))
+	if !strings.Contains(narrow, "╭"+strings.Repeat("─", 23)+"╮") {
+		t.Fatalf("expected the map to fit 25 columns: %q", narrow)
+	}
+	key("\x1b[D")
+	narrowDetail := ansi.Strip(expect("Updated now"))
+	for _, want := range []string{"claude · ready", "Verified under", "agent ws"} {
+		if !strings.Contains(narrowDetail, want) {
+			t.Fatalf("narrow detail lost %q: %q", want, narrowDetail)
+		}
+	}
+	key("\x1b[C")
+	expect("▸[–]")
 	key("\x1b[B")
 	expect("codex · idle")
 	key("\x1b[D")
-	expect("⚠️⚠️…")
-	key("\x14")
+	expect(" First t…")
+	key("\x1b[27u") // Escape with Kitty disambiguation enabled.
 	expect("AGENT-UP:")
 	if err := pty.Setsize(tty, &pty.Winsize{Rows: 35, Cols: 140}); err != nil {
 		t.Fatal(err)
@@ -659,8 +693,8 @@ done
 	secondPID := strings.TrimSpace(string(secondPIDBytes))
 	key("kept")
 	expect("kept")
-	key("\x14")
-	expect("Enter attach")
+	key(mapKey)
+	expect("Enter switch")
 	key("\x1b[B")
 	expect("Second tool")
 	key("\r")
@@ -677,7 +711,7 @@ done
 	expect("quit")
 	key("\r") // Board cursor follows the session we just detached from.
 	expect("AGENT-UP:" + agentPID)
-	key("\x14")
+	key(mapKey)
 	expect("Fix token refresh race")
 	key("\x1b[C")
 	expect("▸ –")

@@ -196,15 +196,15 @@ func TestRunAttachedCtrlSlashTriggers(t *testing.T) {
 }
 
 func TestRunAttachedMinimapShortcut(t *testing.T) {
-	for _, key := range []string{"\x14", "\x1b[116;5u", "\x1b[116;5:1u", "\x1b[27;5;116~"} {
+	for _, key := range []string{"\x1b[59;5u", "\x1b[59;5:1u", "\x1b[27;5;59~"} {
 		outcome, got := runCaptureWithInput(t, func(w io.Writer) {
 			split := len(key) / 2
-			_, _ = io.WriteString(w, "draft"+key[:split])
+			_, _ = io.WriteString(w, "draft;"+key[:split])
 			time.Sleep(2 * time.Millisecond)
 			_, _ = io.WriteString(w, key[split:])
 		})
-		if outcome != zmx.AttachResume || string(got) != "draft\x1c" {
-			t.Fatalf("Ctrl+T %q: outcome %v, agent received %q", key, outcome, got)
+		if outcome != zmx.AttachResume || string(got) != "draft;\x1c" {
+			t.Fatalf("Ctrl+; %q: outcome %v, agent received %q", key, outcome, got)
 		}
 	}
 }
@@ -230,8 +230,10 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		_, _ = io.WriteString(w, "\x1b[47;5:2u")
 		_, _ = io.WriteString(w, "\x1b[47;5:3u")
 
-		// F2 and modified T pass through. Consume only Ctrl+T repeat/release.
-		_, _ = io.WriteString(w, "\x1bOQ\x1b[1;1:3Q\x1b[116;6u\x1b\x14\x1b[116;5:2u\x1b[116;5:3u")
+		// F2, Ctrl+T and ordinary semicolons pass through.
+		_, _ = io.WriteString(w, "\x1bOQ\x1b[1;1:3Q\x14\x1b[116;5u;\x1b[59;1u\x1b[59;6u")
+		// Holding or releasing Ctrl+; must not open the map.
+		_, _ = io.WriteString(w, "\x1b[59;5:2u\x1b[59;5:3u")
 
 		// Normal Ctrl+\ detach must exit RunAttached with AttachDetached.
 		_, _ = io.WriteString(w, "\x1c")
@@ -248,7 +250,7 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		"\x1b[47;6u" +
 		"\x1b[47;7u" +
 		"\x1b[27;6;47~" +
-		"\x1bOQ\x1b[1;1:3Q\x1b[116;6u\x1b\x14" +
+		"\x1bOQ\x1b[1;1:3Q\x14\x1b[116;5u;\x1b[59;1u\x1b[59;6u" +
 		"\x1c"
 	if string(got) != want {
 		t.Fatalf("forwarded bytes mismatch:\n got: %q (%s)\nwant: %q (%s)",

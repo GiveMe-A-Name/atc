@@ -824,32 +824,35 @@ func (m Model) openShell() (tea.Model, tea.Cmd) {
 	})
 }
 
-// isCtrlSlashUnknownCSI matches Bubble Tea's unknownCSISequenceMsg formatted as
-// "?CSI[b0 b1 ...]?" when a terminal sends Kitty CSI u or xterm modifyOtherKeys
-// sequences for Ctrl+/ on the board.
 func isCtrlSlashUnknownCSI(msg tea.Msg) bool {
+	key, event := termkey.DecodeCtrlCSI(unknownCSI(msg))
+	return key == '/' && event == termkey.Press
+}
+
+// Bubble Tea formats unrecognized input sequences as "?CSI[b0 b1 ...]?".
+// The payload begins after ESC [.
+func unknownCSI(msg tea.Msg) []byte {
 	s, ok := msg.(fmt.Stringer)
 	if !ok {
-		return false
+		return nil
 	}
 	raw := s.String()
 	if !strings.HasPrefix(raw, "?CSI[") || !strings.HasSuffix(raw, "]?") {
-		return false
+		return nil
 	}
 	fields := strings.Fields(raw[len("?CSI[") : len(raw)-len("]?")])
 	if len(fields) < 2 || len(fields) > 32 {
-		return false
+		return nil
 	}
 	buf := make([]byte, len(fields))
 	for i, f := range fields {
 		v, err := strconv.Atoi(f)
 		if err != nil || v < 0 || v > 255 {
-			return false
+			return nil
 		}
 		buf[i] = byte(v)
 	}
-	key, event := termkey.DecodeCtrlCSI(buf)
-	return key == '/' && event == termkey.Press
+	return buf
 }
 
 func (m *Model) reconcileSessions() {

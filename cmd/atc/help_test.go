@@ -47,7 +47,7 @@ func TestCLIHelp(t *testing.T) {
 			"1-9 select a workspace by position",
 			"d close agent",
 			"D remove empty workspace",
-			"Ctrl+T",
+			"Ctrl+; live map",
 			`Ctrl+\`,
 			"Ctrl+/",
 			"Status Indicators",

@@ -28,3 +28,5 @@ After upgrading ATC, rerun `atc setup-hooks` (and open `/hooks` in Codex to trus
 ## Usage
 
 Run `atc --help` for commands, TUI keybindings, status indicators, and configuration paths, or `atc help <command>` for command-specific details.
+
+In an attached agent session, press `Ctrl+;` to open the live session map. Use the arrows to inspect workspaces and sessions, Enter to switch, or Esc or `Ctrl+;` to return to the current session. The shortcut requires a terminal that reports `Ctrl+;` separately from a plain semicolon (Kitty CSI u or xterm modifyOtherKeys). In Ghostty, `keybind = ctrl+semicolon=csi:59;5u` can explicitly send that event in any keyboard mode.

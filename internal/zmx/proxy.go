@@ -31,7 +31,6 @@ const (
 )
 
 const (
-	ctrlTByte      = 0x14
 	ctrlSlashByte  = 0x1f
 	ctrlDetachByte = 0x1c
 	escByte        = 0x1b
@@ -46,8 +45,9 @@ const (
 // Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys) while forwarding
 // all other terminal I/O and window resizes transparently. When Ctrl+/ is
 // pressed, RunAttached sends Ctrl+\ to detach zmx cleanly and returns
-// AttachOpenShell. With showMap supplied, Ctrl+T freezes the screen and runs the
-// minimap after detaching. AttachResume tells the caller to reattach by ID.
+// AttachOpenShell. With showMap supplied, an extended Ctrl+; key freezes the
+// screen and runs the minimap after detaching. AttachResume tells the caller to
+// reattach by ID.
 func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func() error) (AttachOutcome, error) {
 	if stdin == nil {
 		stdin = os.Stdin
@@ -358,13 +358,9 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		buf = data
 	}
 
-	keys := "\x1f\x1b"
-	if s.mapEnabled {
-		keys += "\x14"
-	}
 	i := 0
 	for i < len(buf) {
-		idx := bytes.IndexAny(buf[i:], keys)
+		idx := bytes.IndexAny(buf[i:], "\x1f\x1b")
 		if idx < 0 {
 			forward = append(forward, buf[i:]...)
 			return forward, AttachDetached
@@ -374,9 +370,6 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 			forward = append(forward, buf[i:j]...)
 		}
 
-		if buf[j] == ctrlTByte {
-			return forward, AttachResume
-		}
 		if buf[j] == ctrlSlashByte {
 			return forward, AttachOpenShell
 		}
@@ -388,7 +381,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 			return forward, AttachDetached
 		}
 		if rem[1] != '[' {
-			if rem[1] == ctrlSlashByte || rem[1] == ctrlTByte {
+			if rem[1] == ctrlSlashByte {
 				forward = append(forward, escByte, rem[1])
 				i = j + 2
 				continue
@@ -420,7 +413,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 				if event == termkey.Press {
 					return forward, AttachOpenShell
 				}
-			case key == 't' && s.mapEnabled:
+			case key == ';' && s.mapEnabled:
 				if event == termkey.Press {
 					return forward, AttachResume
 				}
