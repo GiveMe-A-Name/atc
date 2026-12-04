@@ -426,8 +426,8 @@ Usage:
 TUI Keybindings:
   Board      1-9 select a workspace in configured order (past the end selects the last one)
   Map        hjkl / arrows move · Tab/Shift+Tab cycle · Enter (or j/↓ at bottom) focus cards
-  Cards      j/k / ↑↓ select · Tab/Shift+Tab cycle · Enter attach · Space mark ready as seen
-             Ctrl+\ (or ↑ on first card) return to map
+  Cards      j/k / ↑↓ select agent · h/l / ←→ switch workspace · Tab/Shift+Tab cycle agents
+             Enter attach · Space mark ready as seen · Ctrl+\ (or ↑ on first card) return to map
   Actions    n new agent (1-3 choose, 4/Esc cancel) · d close agent (y confirm, n/Esc cancel)
              N add workspace · D remove empty workspace (y confirm, n/Esc cancel)
              Ctrl+/ temp $SHELL · q quit
