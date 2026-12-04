@@ -42,13 +42,15 @@ func (m Model) renderBoard(width, height int, rule string) string {
 func (m Model) renderMinimap(width, height int) []string {
 	cols := mapColumns(width)
 	cellWidth := (width - (cols-1)*mapGap) / cols
+	divider := lipgloss.NewStyle().Foreground(colTitleNorm).Background(colCanvas).
+		Width(mapGap).Align(lipgloss.Right).Render("│")
 	var lines []string
 	activeLine := 0
 	for first := 0; first < len(m.cfg.Sectors); first += cols {
 		var cells []string
 		for i := first; i < min(first+cols, len(m.cfg.Sectors)); i++ {
 			if i > first {
-				cells = append(cells, strings.Repeat(" ", mapGap))
+				cells = append(cells, divider)
 			}
 			cell, cursorLine := m.renderWorkspace(i, cellWidth)
 			if i == m.workspaceIdx {
@@ -79,21 +81,31 @@ func (m Model) renderWorkspace(index, width int) (string, int) {
 	if len(tasks) > 0 {
 		labelWidth = max(1, width*3/5)
 	}
-	label := base.Foreground(colAskBar).Render(prefix) +
-		base.Foreground(fg).Bold(selected).Render(truncateWidth(m.cfg.Sectors[index].Name, labelWidth-2))
-	label = base.Width(labelWidth).Render(label)
+	name := truncateWidth(m.cfg.Sectors[index].Name, labelWidth-2)
 	perLine := max(1, (width-labelWidth+1)/2)
-	lines := []string{label}
-	for i, task := range tasks {
-		if i > 0 && i%perLine == 0 {
-			lines = append(lines, base.Render(strings.Repeat(" ", labelWidth)))
+	var lines []string
+	for first := 0; first < max(1, len(tasks)); first += perLine {
+		end := min(first+perLine, len(tasks))
+		// Include the padding in the underline without spending another terminal row.
+		row := base.Foreground(fg).Underline(selected && end == len(tasks))
+		line := ""
+		if first == 0 {
+			// Underline the name as a whole: styling individual runes can split an emoji.
+			if row.GetUnderline() {
+				name = lipgloss.ColorProfile().String(name).Underline().String()
+			}
+			line = row.Foreground(colAskBar).Render(prefix) + base.Foreground(fg).Bold(selected).Render(name)
 		}
-		line := len(lines) - 1
-		if i%perLine > 0 {
-			lines[line] += base.Render(" ")
+		line += row.Render(strings.Repeat(" ", max(0, labelWidth-lipgloss.Width(line))))
+		for i, task := range tasks[first:end] {
+			if i > 0 {
+				line += row.Render(" ")
+			}
+			symbol, style := m.mapMarker(task, row)
+			line += style.Render(symbol)
 		}
-		symbol, style := m.mapMarker(task, base)
-		lines[line] += style.Render(symbol)
+		line += row.Render(strings.Repeat(" ", max(0, width-lipgloss.Width(line))))
+		lines = append(lines, line)
 	}
 	cursorLine := 0
 	if selected && m.cardsFocused {
