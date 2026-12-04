@@ -17,6 +17,7 @@ import (
 
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/state"
+	"github.com/qixuan/atc/internal/termkey"
 	"github.com/qixuan/atc/internal/zmx"
 )
 
@@ -898,34 +899,8 @@ func isCtrlSlashUnknownCSI(msg tea.Msg) bool {
 		}
 		buf[i] = byte(v)
 	}
-	final := buf[len(buf)-1]
-	body := string(buf[:len(buf)-1])
-	switch final {
-	case 'u':
-		parts := strings.Split(body, ";")
-		if len(parts) < 2 {
-			return false
-		}
-		keyCode, _, _ := strings.Cut(parts[0], ":")
-		if keyCode != "47" {
-			return false
-		}
-		modStr, eventStr, _ := strings.Cut(parts[1], ":")
-		if eventStr != "" && eventStr != "1" {
-			return false
-		}
-		modNum, err := strconv.Atoi(modStr)
-		return err == nil && modNum >= 1 && ((modNum-1)&^(64|128)) == 4
-	case '~':
-		parts := strings.Split(body, ";")
-		if len(parts) != 3 || parts[0] != "27" || parts[2] != "47" {
-			return false
-		}
-		modNum, err := strconv.Atoi(parts[1])
-		return err == nil && modNum >= 1 && ((modNum-1)&^(64|128)) == 4
-	default:
-		return false
-	}
+	key, event := termkey.DecodeCtrlCSI(buf)
+	return key == '/' && event == termkey.Press
 }
 
 func (m *Model) reconcileSessions() {

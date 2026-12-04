@@ -6,8 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -16,6 +14,8 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/creack/pty"
 	"github.com/muesli/cancelreader"
+
+	"github.com/qixuan/atc/internal/termkey"
 )
 
 // AttachOutcome describes why a proxied zmx attach session returned.
@@ -331,15 +331,6 @@ func (o *attachOutput) release() {
 	o.tail = nil
 }
 
-type csiAction int
-
-const (
-	csiForward csiAction = iota
-	csiShell
-	csiMap
-	csiSuppress
-)
-
 type shortcutScanner struct {
 	mapEnabled bool
 	pending    []byte
@@ -423,20 +414,22 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		}
 
 		if rem[k] == 'u' || rem[k] == '~' {
-			seq := rem[:k+1]
-			switch s.classifyCSI(seq) {
-			case csiMap:
-				return forward, AttachResume
-			case csiShell:
-				return forward, AttachOpenShell
-			case csiSuppress:
-				i = j + k + 1
-				continue
+			key, event := termkey.DecodeCtrlCSI(rem[2 : k+1])
+			switch {
+			case key == '/':
+				if event == termkey.Press {
+					return forward, AttachOpenShell
+				}
+			case key == 't' && s.mapEnabled:
+				if event == termkey.Press {
+					return forward, AttachResume
+				}
 			default:
-				forward = append(forward, seq...)
-				i = j + k + 1
-				continue
+				forward = append(forward, rem[:k+1]...)
 			}
+			// Consume repeat and release events for enabled shortcuts.
+			i = j + k + 1
+			continue
 		}
 
 		// Not a CSI u/~ sequence; forward ESC [ and keep scanning the rest so
@@ -450,65 +443,4 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 
 func isCSIParamByte(b byte) bool {
 	return (b >= '0' && b <= '9') || b == ';' || b == ':'
-}
-
-func (s *shortcutScanner) classifyCSI(seq []byte) csiAction {
-	if len(seq) < 4 || seq[0] != escByte || seq[1] != '[' {
-		return csiForward
-	}
-	final := seq[len(seq)-1]
-	body := string(seq[2 : len(seq)-1])
-
-	var keyCode string
-	switch final {
-	case 'u':
-		// Kitty keyboard protocol: CSI <key>[:...] ; <mods>[:<event>] [; <text>] u
-		parts := strings.Split(body, ";")
-		if len(parts) < 2 {
-			return csiForward
-		}
-		keyCode, _, _ = strings.Cut(parts[0], ":")
-		modStr, eventStr, _ := strings.Cut(parts[1], ":")
-		if !isCtrlOnlyModifier(modStr) {
-			return csiForward
-		}
-		switch eventStr {
-		case "", "1":
-		case "2", "3":
-			if keyCode == "47" || (s.mapEnabled && keyCode == "116") {
-				return csiSuppress
-			}
-			return csiForward
-		default:
-			return csiForward
-		}
-
-	case '~':
-		// xterm modifyOtherKeys mode 2: CSI 27 ; <mods> ; <key> ~
-		parts := strings.Split(body, ";")
-		if len(parts) != 3 || parts[0] != "27" {
-			return csiForward
-		}
-		if !isCtrlOnlyModifier(parts[1]) {
-			return csiForward
-		}
-		keyCode = parts[2]
-	}
-	if keyCode == "47" {
-		return csiShell
-	}
-	if s.mapEnabled && keyCode == "116" {
-		return csiMap
-	}
-	return csiForward
-}
-
-func isCtrlOnlyModifier(modStr string) bool {
-	modNum, err := strconv.Atoi(modStr)
-	if err != nil || modNum < 1 {
-		return false
-	}
-	// Strip CapsLock (64) and NumLock (128) lock bits; Ctrl alone is bit 4.
-	mods := (modNum - 1) &^ (64 | 128)
-	return mods == 4
 }
