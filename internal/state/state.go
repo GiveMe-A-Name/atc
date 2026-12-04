@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/qixuan/atc/internal/atomicfile"
 )
 
 const (
@@ -203,12 +205,7 @@ func (st *Store) save(s Session) error {
 	if err != nil {
 		return err
 	}
-	final := st.Path(s.ID)
-	tmp := fmt.Sprintf("%s.%d.tmp", final, os.Getpid())
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, final)
+	return atomicfile.Write(st.Path(s.ID), data, 0o600)
 }
 
 func (st *Store) Load(id string) (Session, error) {

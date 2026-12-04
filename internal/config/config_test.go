@@ -27,6 +27,24 @@ func TestLegacySweepSettingIsIgnoredAndDroppedOnSave(t *testing.T) {
 	}
 }
 
+func TestFailedSaveLeavesConfigDirectoryIntact(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(path, config.Config{}); err == nil {
+		t.Fatal("expected save to fail when the destination is a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" || !entries[0].IsDir() {
+		t.Fatalf("unexpected directory contents after failed save: %v", entries)
+	}
+}
+
 func TestAddAndRemoveSector(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.toml")

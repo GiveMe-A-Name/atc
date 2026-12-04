@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/qixuan/atc/internal/atomicfile"
 )
 
 type SetupReport struct {
@@ -353,11 +355,7 @@ func writeJSONMap(path string, m map[string]any) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.Write(path, data, 0o644)
 }
 
 func ensureMap(parent map[string]any, key string) map[string]any {
