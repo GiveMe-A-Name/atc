@@ -27,19 +27,19 @@ func (m Model) renderBoard(width, height int, rule string) string {
 		return base.Foreground(colTitleNorm).Render("No workspaces configured · press N to add one")
 	}
 
-	// Give the map as many rows as it needs while keeping room for a full card.
 	tasks := m.sectorTasks(m.workspaceIdx)
-	if height < 5 {
-		if m.cardsFocused {
-			return strings.Join(m.renderCards(tasks, width, height), "\n")
-		}
-		return strings.Join(m.renderMinimap(width, height), "\n")
+	if height == 1 && len(tasks) > 0 {
+		return strings.Join(m.renderCards(tasks, width, height), "\n")
 	}
-	mapLines := m.renderMinimap(width, height-4)
 	name := m.cfg.Sectors[m.workspaceIdx].Name
 	count := "  " + countLabel(len(tasks), "agent")
 	header := base.Foreground(colAskBar).Bold(true).Render(truncateWidth(name, width-len(count))) +
 		base.Foreground(colTitleNorm).Render(count)
+	if height < 5 {
+		return strings.Join(append([]string{header}, m.renderCards(tasks, width, height-1)...), "\n")
+	}
+	// Give the map as many rows as it needs while keeping room for a full card.
+	mapLines := m.renderMinimap(width, height-4)
 	cardHeight := height - len(mapLines) - 2
 	lines := append(mapLines, rule, header)
 	return strings.Join(append(lines, m.renderCards(tasks, width, cardHeight)...), "\n")
@@ -84,10 +84,11 @@ func (m Model) renderWorkspace(index, width int) workspaceCell {
 	selected := index == m.workspaceIdx
 	prefix := "  "
 	if selected {
+		prefix = "▸ "
 		bg, fg = lipgloss.Color("#221F1C"), colTitleFocus
-		if !m.cardsFocused {
-			prefix, bg = "▸ ", colFocusAskBg
-		}
+	}
+	if index < 9 {
+		prefix += fmt.Sprintf("%d ", index+1)
 	}
 	base := lipgloss.NewStyle().Background(bg)
 	tasks := m.sectorTasks(index)
@@ -96,7 +97,7 @@ func (m Model) renderWorkspace(index, width int) workspaceCell {
 		labelWidth = max(1, width*3/5)
 	}
 	label := base.Foreground(colAskBar).Render(prefix) +
-		base.Foreground(fg).Bold(selected).Render(truncateWidth(m.cfg.Sectors[index].Name, labelWidth-2))
+		base.Foreground(fg).Bold(selected).Render(truncateWidth(m.cfg.Sectors[index].Name, labelWidth-lipgloss.Width(prefix)))
 	label = base.Width(labelWidth).Render(label)
 	perLine := max(1, (width-labelWidth+1)/2)
 	lines := []string{label}
@@ -112,7 +113,7 @@ func (m Model) renderWorkspace(index, width int) workspaceCell {
 		lines[line] += style.Render(symbol)
 	}
 	cursorLine := 0
-	if selected && m.cardsFocused {
+	if selected {
 		cursorLine = m.agentIdx / perLine
 	}
 	cellStyle := base.Width(width).MaxWidth(width)
@@ -171,7 +172,7 @@ func (m Model) renderCards(tasks []state.Session, width, height int) []string {
 		if i > start {
 			lines = append(lines, "")
 		}
-		lines = append(lines, m.renderTask(tasks[i], width, m.cardsFocused && i == m.agentIdx))
+		lines = append(lines, m.renderTask(tasks[i], width, i == m.agentIdx))
 	}
 	if end < len(tasks) && spare > 0 {
 		lines = append(lines, base.Render(fmt.Sprintf("↓ +%d", len(tasks)-end)))

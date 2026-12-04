@@ -47,7 +47,7 @@ func TestSpaceMarksCompletedCardSeenAndRetainsReplyPreview(t *testing.T) {
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
 	m = um.(tui.Model)
 
-	// Complete the turn while the board is open and the card is unfocused.
+	// A result arriving on the selected card remains unread until acknowledged.
 	if _, err := hooks.Handle(store, "agy", "Stop", "s1", strings.NewReader(
 		`{"terminationReason":"NO_TOOL_CALL","fullyIdle":true,"last_assistant_message":"已完成提交并创建 PR #2"}`,
 	)); err != nil {
@@ -56,18 +56,9 @@ func TestSpaceMarksCompletedCardSeenAndRetainsReplyPreview(t *testing.T) {
 	um, _ = m.Update(tui.SessionsChangedMsg{})
 	m = um.(tui.Model)
 
-	if view := m.View(); !strings.Contains(view, "▌   ✓ agy · ready · 已完成提交并创建 PR #2") {
+	if view := m.View(); !strings.Contains(view, "█   ✓ agy · ready · 已完成提交并创建 PR #2") {
 		t.Fatalf("expected unread result on the first refresh:\n%s", view)
 	}
-
-	// Space in map focus must not mark the card seen.
-	m, _ = pressSpace(m)
-	got, _ := store.Load("s1")
-	if got.SeenAfterComplete {
-		t.Fatal("Space in map focus should not mark card seen")
-	}
-
-	m, _ = boardKey(m, "enter") // focus first card
 
 	// On a 120-column terminal, Space seen must not clip q quit off the bottom bar.
 	um, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
@@ -84,7 +75,7 @@ func TestSpaceMarksCompletedCardSeenAndRetainsReplyPreview(t *testing.T) {
 	if cmd != nil {
 		t.Fatalf("expected nil cmd from Space mark-seen, got %v", cmd)
 	}
-	got, _ = store.Load("s1")
+	got, _ := store.Load("s1")
 	if got.RawState != state.StateReady || !got.SeenAfterComplete || got.LastReply != "已完成提交并创建 PR #2" {
 		t.Fatalf("expected ready+seen with LastReply retained, got %+v", got)
 	}
@@ -133,7 +124,6 @@ func TestSpaceIgnoresNonReadyStates(t *testing.T) {
 	defer m.Close()
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	m = um.(tui.Model)
-	m, _ = boardKey(m, "enter") // focus the first card
 
 	// Space must be a no-op on working, ask, perm, and err cards.
 	for _, tc := range []struct {
@@ -174,7 +164,6 @@ func TestSpaceOnConcurrentlyRemovedSessionReloadsWithoutError(t *testing.T) {
 	defer m.Close()
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m = um.(tui.Model)
-	m, _ = boardKey(m, "enter")
 
 	// Delete the session out from under the board before pressing Space.
 	if err := store.Delete("gone"); err != nil {

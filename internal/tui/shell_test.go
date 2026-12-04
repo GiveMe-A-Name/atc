@@ -16,7 +16,7 @@ import (
 	"github.com/qixuan/atc/internal/tui"
 )
 
-func TestShellHintVisibleInMapAndCardsFocus(t *testing.T) {
+func TestShellHintVisibleWithAndWithoutCards(t *testing.T) {
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +27,7 @@ func TestShellHintVisibleInMapAndCardsFocus(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{
-		Sectors: []config.Sector{{Name: "alpha", Path: t.TempDir()}},
+		Sectors: []config.Sector{{Name: "empty", Path: t.TempDir()}, {Name: "alpha", Path: t.TempDir()}},
 	}
 	m := tui.New(cfg, "", store)
 	defer m.Close()
@@ -35,9 +35,9 @@ func TestShellHintVisibleInMapAndCardsFocus(t *testing.T) {
 	m = um.(tui.Model)
 
 	if view := m.View(); !strings.Contains(view, "Ctrl+/ shell") {
-		t.Fatalf("expected 'Ctrl+/ shell' hint in map focus:\n%s", view)
+		t.Fatalf("expected 'Ctrl+/ shell' hint in an empty workspace:\n%s", view)
 	}
-	m, _ = boardKey(m, "enter")
+	m, _ = boardKey(m, "right")
 	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ shell-task") || !strings.Contains(view, "Ctrl+/ shell") {
 		t.Fatalf("expected the selected card and 'Ctrl+/ shell' hint:\n%s", view)
 	}
@@ -137,7 +137,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 	})
 }
 
-func TestOpenShellFromMapAndCardsCreatesNoSession(t *testing.T) {
+func TestOpenShellWithAndWithoutCardsCreatesNoSession(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
@@ -168,14 +168,14 @@ func TestOpenShellFromMapAndCardsCreatesNoSession(t *testing.T) {
 		t.Fatalf("expected bare 't' to be a no-op, got %v", cmd)
 	}
 
-	// Press Ctrl+/ while focused on the workspace map.
+	m, _ = boardKey(m, "2")
 	m, cmd = boardKey(m, "ctrl+/")
 	if cmd == nil {
-		t.Fatal("expected shell exec command from map focus")
+		t.Fatal("expected shell exec command from the empty workspace")
 	}
 
 	// Press Ctrl+/ while focused on a card.
-	m, _ = boardKey(m, "enter")
+	m, _ = boardKey(m, "1")
 	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ existing-task") {
 		t.Fatalf("expected existing-task to have focus before opening the shell:\n%s", view)
 	}
@@ -216,7 +216,6 @@ func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
 	m = um.(tui.Model)
 
 	// Focus second card.
-	m, _ = boardKey(m, "enter")
 	m, _ = boardKey(m, "j")
 	if !strings.Contains(m.View(), "█ ▸ ✻ task-a2") {
 		t.Fatalf("expected task-a2 focused:\n%s", m.View())
@@ -301,7 +300,6 @@ func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
 		defer m.Close()
 		um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 		m = um.(tui.Model)
-		m, _ = boardKey(m, "enter")
 		m, _ = boardKey(m, "d")
 		var cmd tea.Cmd
 		m, cmd = boardKey(m, "ctrl+/")

@@ -125,7 +125,6 @@ type Model struct {
 	// Cursor & viewport state (spatial stability)
 	workspaceIdx int
 	agentIdx     int
-	cardsFocused bool
 
 	spinIdx int
 
@@ -270,9 +269,6 @@ func (m *Model) clampCursor() {
 	m.workspaceIdx = max(0, min(m.workspaceIdx, len(m.cfg.Sectors)-1))
 	count := len(m.sectorTasks(m.workspaceIdx))
 	m.agentIdx = max(0, min(m.agentIdx, count-1))
-	if count == 0 {
-		m.cardsFocused = false
-	}
 }
 
 func (m Model) sectorTasks(index int) []state.Session {
@@ -290,48 +286,14 @@ func (m Model) focusedSession() (state.Session, bool) {
 	return tasks[m.agentIdx], true
 }
 
-func (m *Model) focusFirstCard() {
-	m.agentIdx = 0
-	m.cardsFocused = len(m.sectorTasks(m.workspaceIdx)) > 0
-}
-
-func (m *Model) cycleSelection(step int) {
-	if m.cardsFocused {
-		count := len(m.sectorTasks(m.workspaceIdx))
+func (m *Model) cycleAgent(step int) {
+	if count := len(m.sectorTasks(m.workspaceIdx)); count > 0 {
 		m.agentIdx = (m.agentIdx + step + count) % count
-	} else if count := len(m.cfg.Sectors); count > 0 {
-		m.workspaceIdx = (m.workspaceIdx + step + count) % count
-		m.agentIdx = 0
 	}
 }
 
-func (m *Model) moveCursor(dx, dy int) {
-	if m.cardsFocused {
-		if dx != 0 {
-			target := m.workspaceIdx + dx
-			if target >= 0 && target < len(m.cfg.Sectors) {
-				m.workspaceIdx = target
-				m.focusFirstCard()
-			}
-			return
-		}
-		if dy < 0 && m.agentIdx == 0 {
-			m.cardsFocused = false
-			return
-		}
-		m.agentIdx += dy
-		m.clampCursor()
-		return
-	}
-
-	cols := mapColumns(m.contentWidth())
-	col := m.workspaceIdx%cols + dx
-	target := m.workspaceIdx + dx + dy*cols
-	if dy > 0 && target >= len(m.cfg.Sectors) {
-		m.focusFirstCard()
-		return
-	}
-	if col < 0 || col >= cols || target < 0 || target >= len(m.cfg.Sectors) {
+func (m *Model) selectWorkspace(target int) {
+	if target < 0 || target >= len(m.cfg.Sectors) {
 		return
 	}
 	m.workspaceIdx = target
@@ -429,7 +391,6 @@ func (m *Model) focusByID(id string) {
 			if s.ID == id {
 				m.workspaceIdx = ci
 				m.agentIdx = ri
-				m.cardsFocused = true
 				return
 			}
 		}
@@ -443,23 +404,20 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		m.workspaceIdx = int(key[0] - '1')
-		m.agentIdx = 0
-		m.clampCursor()
+		m.selectWorkspace(min(int(key[0]-'1'), len(m.cfg.Sectors)-1))
 	case "h", "left":
-		m.moveCursor(-1, 0)
+		m.selectWorkspace(m.workspaceIdx - 1)
 	case "l", "right":
-		m.moveCursor(1, 0)
+		m.selectWorkspace(m.workspaceIdx + 1)
 	case "j", "down":
-		m.moveCursor(0, 1)
+		m.agentIdx++
+		m.clampCursor()
 	case "k", "up":
-		m.moveCursor(0, -1)
+		m.agentIdx = max(0, m.agentIdx-1)
 	case "tab":
-		m.cycleSelection(1)
+		m.cycleAgent(1)
 	case "shift+tab":
-		m.cycleSelection(-1)
-	case `ctrl+\`:
-		m.cardsFocused = false
+		m.cycleAgent(-1)
 	case "n":
 		if len(m.cfg.Sectors) == 0 {
 			m.statusMsg = "no sectors — press N to add one"
@@ -502,7 +460,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "d":
-		if s, ok := m.focusedSession(); m.cardsFocused && ok && s.ID != "" {
+		if s, ok := m.focusedSession(); ok && s.ID != "" {
 			m.mode = modeConfirmDelete
 			m.pendingDelete = deleteDialog{
 				heading:   "Close agent?",
@@ -516,10 +474,6 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter":
-		if !m.cardsFocused {
-			m.focusFirstCard()
-			return m, nil
-		}
 		s, ok := m.focusedSession()
 		if !ok {
 			return m, nil
@@ -617,7 +571,6 @@ func (m *Model) removeSector(sec config.Sector) {
 		}
 	}
 	m.cfg = cfg
-	m.cardsFocused = false
 	m.clampCursor()
 }
 
@@ -658,9 +611,7 @@ func (m Model) handleAddSectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.cfg = updated
-		m.workspaceIdx = len(m.cfg.Sectors) - 1
-		m.agentIdx = 0
-		m.cardsFocused = false
+		m.selectWorkspace(len(m.cfg.Sectors) - 1)
 		return m, nil
 	case tea.KeyRunes:
 		m.sectorInput += string(msg.Runes)
@@ -867,7 +818,7 @@ func (m Model) attach(id, sectorName, shellDir string, cmd *exec.Cmd) (tea.Model
 
 func (m *Model) markFocusedSeen() {
 	s, ok := m.focusedSession()
-	if !m.cardsFocused || !ok {
+	if !ok {
 		return
 	}
 	if s.RawState != state.StateReady || s.SeenAfterComplete {
@@ -1336,10 +1287,10 @@ func (m Model) renderBottomBar(innerW int) string {
 		message := fmt.Sprintf("Session updates interrupted · retrying · %v", m.updates.err)
 		return lipgloss.NewStyle().Foreground(colErrBar).Background(colCanvas).Render(truncateWidth(message, innerW))
 	}
-	hints := renderHint("hjkl", "workspace") + renderHint("Enter", "cards") + renderHint("Tab", "next")
-	if m.cardsFocused {
-		hints = renderHint("↑↓", "agent") + renderHint("←→", "workspace") + renderHint(`Ctrl+\`, "map") + renderHint("Enter", "attach")
-		if s, ok := m.focusedSession(); ok && s.RawState == state.StateReady && !s.SeenAfterComplete {
+	hints := renderHint("←→/1-9", "workspace")
+	if s, ok := m.focusedSession(); ok {
+		hints += renderHint("↑↓", "agent") + renderHint("Enter", "attach")
+		if s.RawState == state.StateReady && !s.SeenAfterComplete {
 			hints += renderHint("Space", "seen")
 		}
 		hints += renderHint("d", "close")

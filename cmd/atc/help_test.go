@@ -43,6 +43,8 @@ func TestCLIHelp(t *testing.T) {
 		for _, want := range []string{
 			"Usage:",
 			"TUI Keybindings:",
+			"←→ / h/l switch workspace",
+			"1-9 select a numbered workspace",
 			"d close agent",
 			"D remove empty workspace",
 			"Ctrl+T",

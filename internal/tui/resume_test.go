@@ -159,7 +159,6 @@ func TestReconcilePreservesResumableSessionsAsIdleAndPrunesEmpty(t *testing.T) {
 	}
 
 	// Closing a dormant session with d -> y must remove it even when no zmx daemon exists.
-	m, _ = boardKey(m, "enter") // focus first card (s1)
 	m, _ = boardKey(m, "d")
 	m, _ = boardKey(m, "y")
 	if _, err := store.Load("s1"); !os.IsNotExist(err) {
