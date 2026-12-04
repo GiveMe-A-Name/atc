@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,43 +47,61 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		return res, store.Delete(sessionID)
 	}
 
-	payload := parseJSON(stdin)
-	switch {
-	case agent == "codex" && strings.EqualFold(event, "PreModelRequest"):
-		if !isCodexForegroundRequest(payload) {
-			return res, nil
-		}
-	case agent == "claude":
-		switch strings.ToLower(event) {
-		case "pretooluse", "posttooluse", "posttoolusefailure":
-			if payload == nil || firstString(payload, "agent_id") != "" {
-				return res, nil
-			}
-		}
+	payload, valid := parseJSON(stdin)
+	if !valid {
+		return res, nil
 	}
-	now := time.Now()
-
-	// Ensure session exists; if missing, ignore gracefully.
-	if _, err := store.Load(sessionID); err != nil {
-		if os.IsNotExist(err) {
-			return res, nil
-		}
+	ev := strings.ToLower(event)
+	if !mainAgentEvent(agent, ev, payload) {
+		return res, nil
+	}
+	current, err := store.Load(sessionID)
+	if os.IsNotExist(err) {
+		return res, nil
+	}
+	if err != nil {
 		return res, err
 	}
 
-	// Read any transcript-backed reply before acquiring the store write lock.
+	nativeID := extractAgentSessionID(agent, payload)
+	bind := nativeID != "" && nativeID != current.AgentSessionID && canBindConversation(current, agent, ev, nativeID, payload)
+	accepts := func(s *state.Session) bool {
+		if nativeID == "" {
+			return true
+		}
+		if s.Agent != agent {
+			return false
+		}
+		return s.AgentSessionID == nativeID || (bind && s.AgentSessionID == current.AgentSessionID)
+	}
+	if !accepts(&current) {
+		return res, nil
+	}
 	var reply string
 	if shouldCaptureReply(agent, event, payload) {
 		reply = extractReply(payload)
 	}
 
-	agentSessionID := extractAgentSessionID(agent, payload)
-
-	_, err := store.Update(sessionID, func(s *state.Session) {
-		if agentSessionID != "" {
-			s.AgentSessionID = agentSessionID
+	_, err = store.UpdateIf(sessionID, func(s *state.Session) bool {
+		// A different process may have switched conversations during transcript I/O.
+		if !accepts(s) {
+			return false
 		}
-
+		before := *s
+		turnID := firstString(payload, "turn_id")
+		if agent == "codex" && turnID != s.CodexTurnID {
+			if ms := codexTurnMillis(turnID); ms != 0 && ms < codexTurnMillis(s.CodexTurnID) {
+				return false
+			}
+		}
+		if nativeID != "" && nativeID != s.AgentSessionID {
+			s.AgentSessionID = nativeID
+			s.CodexTurnID = ""
+			s.CodexInterrupted = false
+		}
+		if agent == "codex" && !acceptCodexTurn(s, ev, turnID) {
+			return false
+		}
 		// Update auto-title from the latest substantive user prompt unless manually locked.
 		if !s.TitleLocked {
 			if prompt := extractPrompt(event, payload); prompt != "" {
@@ -92,8 +111,12 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 			}
 		}
 
-		applyTransition(s, agent, event, payload, reply, now)
+		applyTransition(s, agent, event, payload, reply, time.Now())
+		return *s != before
 	})
+	if os.IsNotExist(err) {
+		return res, nil
+	}
 	return res, err
 }
 
@@ -152,12 +175,19 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 		switch ev {
 		case "pretooluse":
 			if nestedToolName(payload) == "AskUserQuestion" {
-				s.SetAsk(claudeQuestionPreview(payload))
+				s.SetAsk(questionPreview(payload))
 			} else {
 				s.ResumeIfCompleted()
 			}
 		case "posttooluse", "posttoolusefailure":
-			if nestedToolName(payload) == "AskUserQuestion" && s.RawState == state.StateAsk {
+			if interrupted, _ := payload["is_interrupt"].(bool); ev == "posttoolusefailure" && interrupted {
+				s.SetIdle()
+			} else if nestedToolName(payload) == "AskUserQuestion" && s.RawState == state.StateAsk {
+				s.SetWorking()
+			}
+		case "posttoolbatch":
+			// Other tools in a parallel batch can finish during an approval prompt.
+			if s.RawState == state.StatePerm {
 				s.SetWorking()
 			}
 		case "notification":
@@ -169,6 +199,8 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			} else if ntype == "elicitation_dialog" && s.RawState != state.StateAsk {
 				s.SetAsk(singleLinePreview(stripTerminalControls(firstString(payload, "message"))))
 			}
+		case "stopfailure":
+			s.SetErr(classifyErrorReason(firstString(payload, "error", "error_details")))
 		case "stop":
 			// Claude reports in-flight work separately from future scheduled wakeups.
 			backgroundTasks, _ := payload["background_tasks"].([]any)
@@ -186,7 +218,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 		switch ev {
 		case "premodelrequest":
 			switch s.RawState {
-			case "", state.StateIdle:
+			case "", state.StateIdle, state.StateAsk, state.StatePerm:
 				// /goal can start sampling without UserPromptSubmit. A standalone
 				// compaction can also run while idle without starting a goal turn.
 				if firstString(payload, "kind") != "foreground_compaction" {
@@ -194,6 +226,12 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				}
 			case state.StateReady:
 				s.SetWorking()
+			}
+		case "interrupt":
+			s.SetIdle()
+		case "pretooluse":
+			if nestedToolName(payload) == "request_user_input" {
+				s.SetAsk(questionPreview(payload))
 			}
 		case "notification":
 			msg := strings.ToLower(firstString(payload, "type", "notification_type", "message"))
@@ -212,7 +250,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetLastReply(reply)
 			}
 		case "posttooluse":
-			if s.RawState == state.StatePerm || s.RawState == state.StateErr {
+			if s.RawState == state.StateAsk && nestedToolName(payload) == "request_user_input" {
 				s.SetWorking()
 			}
 		}
@@ -225,7 +263,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetAsk("confirm")
 			}
 		case "posttooluse":
-			if s.RawState == state.StateAsk || s.RawState == state.StatePerm || s.RawState == state.StateErr {
+			if s.RawState == state.StateAsk && nestedToolName(payload) == "ask_question" {
 				s.SetWorking()
 			}
 		case "stop":
@@ -233,10 +271,10 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			errMsg := firstString(payload, "error")
 			if reason == "ERROR" || errMsg != "" {
 				s.SetErr(classifyErrorReason(errMsg))
-			} else if idle, reported := payload["fullyIdle"].(bool); reported && !idle {
-				s.SetWorking()
 			} else if reason == "USER_CANCELED" {
 				s.SetIdle()
+			} else if idle, reported := payload["fullyIdle"].(bool); reported && !idle {
+				s.SetWorking()
 			} else {
 				s.SetReady(now)
 				s.SetLastReply(reply)
@@ -250,7 +288,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 func applyClaudePermission(s *state.Session, payload map[string]any) {
 	tool := nestedToolName(payload)
 	if tool == "AskUserQuestion" {
-		if preview := claudeQuestionPreview(payload); preview != "" || s.RawState != state.StateAsk {
+		if preview := questionPreview(payload); preview != "" || s.RawState != state.StateAsk {
 			s.SetAsk(preview)
 		}
 	} else if tool != "" || s.RawState != state.StateAsk {
@@ -258,7 +296,7 @@ func applyClaudePermission(s *state.Session, payload map[string]any) {
 	}
 }
 
-func claudeQuestionPreview(payload map[string]any) string {
+func questionPreview(payload map[string]any) string {
 	input, _ := payload["tool_input"].(map[string]any)
 	questions, _ := input["questions"].([]any)
 	var parts []string
@@ -271,37 +309,25 @@ func claudeQuestionPreview(payload map[string]any) string {
 	return singleLinePreview(stripTerminalControls(strings.Join(parts, " · ")))
 }
 
-func isCodexForegroundRequest(payload map[string]any) bool {
-	if payload == nil || firstString(payload, "agent_id") != "" {
-		return false
-	}
-	// Descendants share the root session ID but issue requests on their own thread.
-	sessionID := firstString(payload, "session_id")
-	threadID := firstString(payload, "thread_id")
-	if threadID != "" && sessionID != "" && threadID != sessionID {
-		return false
-	}
-	switch firstString(payload, "kind") {
-	case "", "sampling", "foreground_compaction":
-		return true
-	default:
-		return false
-	}
-}
-
-func parseJSON(r io.Reader) map[string]any {
+// Empty stdin is valid for manual hooks. Malformed or truncated native JSON
+// cannot safely be routed as an event without a conversation ID.
+func parseJSON(r io.Reader) (map[string]any, bool) {
 	if r == nil {
-		return nil
+		return nil, true
 	}
-	data, err := io.ReadAll(io.LimitReader(r, 1<<20))
-	if err != nil || len(data) == 0 {
-		return nil
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil || len(data) > limit {
+		return nil, false
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, true
 	}
 	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil
+	if err := json.Unmarshal(data, &m); err != nil || m == nil {
+		return nil, false
 	}
-	return m
+	return m, true
 }
 
 func firstString(m map[string]any, keys ...string) string {
@@ -348,12 +374,9 @@ func sanitizeSessionID(raw string) string {
 }
 
 func extractPrompt(event string, m map[string]any) string {
-	if p := firstString(m, "prompt", "user_prompt", "userPrompt", "lastUserInput"); p != "" {
-		return p
-	}
 	switch strings.ToLower(event) {
 	case "userpromptsubmit", "preinvocation":
-		return firstString(m, "input", "message")
+		return firstString(m, "prompt", "user_prompt", "userPrompt", "lastUserInput", "input", "message")
 	default:
 		return ""
 	}
@@ -383,7 +406,7 @@ func classifyErrorReason(msg string) string {
 	switch {
 	case low == "":
 		return "error"
-	case strings.Contains(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "quota"):
+	case strings.Contains(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "rate_limit") || strings.Contains(low, "quota"):
 		return "rate limit"
 	case strings.Contains(low, "timeout") || strings.Contains(low, "timed out") || strings.Contains(low, "etimedout"):
 		return "timeout"
