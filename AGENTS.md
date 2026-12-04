@@ -1,8 +1,14 @@
 # ATC Agent Rules
 
-Tests in this repository verify **external user-facing behavior** (CLI commands, TUI keystrokes + rendered `View()`, hook contracts, real `zmx` interaction), not internal helper functions or styling implementation details.
+## Delivery Reports
+
+Assume I haven't followed your work. Tell me in plain language how the result compares with what I asked for: what did you get done, and what's left? Tell me how you checked your work and what you found.
+
+If you skipped an important check, a check failed, or the result depends on an assumption you haven't confirmed, name it and explain what it leaves uncertain. If you need me to make a decision, ask me directly. If one sentence is enough, use it instead of a list.
 
 ## Rule Table
+
+Tests in this repository verify **external user-facing behavior** (CLI commands, TUI keystrokes + rendered `View()`, hook contracts, real `zmx` interaction), not internal helper functions or styling implementation details.
 
 | Rule | Enforced by |
 | :--- | :--- |
