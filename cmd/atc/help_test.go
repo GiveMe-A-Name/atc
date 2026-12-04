@@ -44,7 +44,7 @@ func TestCLIHelp(t *testing.T) {
 			"Usage:",
 			"TUI Keybindings:",
 			"←→ / h/l switch workspace",
-			"1-9 select a numbered workspace",
+			"1-9 select a workspace by position",
 			"d close agent",
 			"D remove empty workspace",
 			"Ctrl+T",

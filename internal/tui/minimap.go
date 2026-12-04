@@ -5,11 +5,17 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/qixuan/atc/internal/state"
 )
 
-const mapGap = 2
+const (
+	mapGap             = 2
+	cursorW            = 2 // "▸ " or its blank placeholder
+	markerGap          = 2
+	emptyWorkspaceHint = "empty · press n"
+)
 
 type workspaceCell struct {
 	lines      []string
@@ -31,37 +37,59 @@ func (m Model) renderBoard(width, height int, rule string) string {
 	if height == 1 && len(tasks) > 0 {
 		return strings.Join(m.renderCards(tasks, width, height), "\n")
 	}
-	name := m.cfg.Sectors[m.workspaceIdx].Name
-	count := "  " + countLabel(len(tasks), "agent")
-	header := base.Foreground(colAskBar).Bold(true).Render(truncateWidth(name, width-len(count))) +
-		base.Foreground(colTitleNorm).Render(count)
-	if height < 5 {
-		return strings.Join(append([]string{header}, m.renderCards(tasks, width, height-1)...), "\n")
+	name := mapText(m.cfg.Sectors[m.workspaceIdx].Name)
+	count := countLabel(len(tasks), "agent")
+	header := strings.Split(ansi.Hardwrap(name, width, true), "\n")
+	for i, line := range header {
+		header[i] = base.Foreground(colAskBar).Bold(true).Render(line)
 	}
-	// Give the map as many rows as it needs while keeping room for a full card.
-	mapLines := m.renderMinimap(width, height-4)
-	cardHeight := height - len(mapLines) - 2
-	lines := append(mapLines, rule, header)
-	return strings.Join(append(lines, m.renderCards(tasks, width, cardHeight)...), "\n")
+	last := len(header) - 1
+	countStyle := base.Foreground(colTitleNorm)
+	if lipgloss.Width(header[last])+2+len(count) <= width {
+		header[last] += countStyle.Render("  " + count)
+	} else if len(count) <= width {
+		header = append(header, countStyle.Render(count))
+	}
+	cardRows, minCardRows := 2, 1 // Keep at least the selected card's title visible.
+	if len(tasks) == 0 {
+		cardRows = lipgloss.Height(base.Width(width).Render(emptyWorkspaceHint))
+		minCardRows = cardRows
+	}
+	header = header[:min(len(header), max(1, height-minCardRows))]
+	var lines []string
+	if room := height - len(header) - cardRows - 1; room > 0 {
+		lines = append(m.renderMinimap(width, room), rule)
+	}
+	lines = append(lines, header...)
+	return strings.Join(append(lines, m.renderCards(tasks, width, height-len(lines))...), "\n")
 }
 
 func (m Model) renderMinimap(width, height int) []string {
 	cols := mapColumns(width)
-	cellWidth := (width - (cols-1)*mapGap) / cols
+	baseWidth := (width - (cols-1)*mapGap) / cols
+	markerWidth := baseWidth - baseWidth*3/5
 	canvas := lipgloss.NewStyle().Background(colCanvas)
 	divider := canvas.Foreground(colDim).Width(mapGap).Align(lipgloss.Right).Render("│")
 	var lines []string
 	activeLine := 0
-	for first := 0; first < len(m.cfg.Sectors); first += cols {
+	for i := 0; i < len(m.cfg.Sectors); {
 		var cells []workspaceCell
 		rowHeight := 0
-		for i := first; i < min(first+cols, len(m.cfg.Sectors)); i++ {
-			cell := m.renderWorkspace(i, cellWidth)
+		remaining := width
+		for ; i < len(m.cfg.Sectors); i++ {
+			name := mapText(m.cfg.Sectors[i].Name)
+			markerCol := max(baseWidth-markerWidth, cursorW+lipgloss.Width(name)+markerGap)
+			cellWidth := min(width, markerCol+markerWidth)
+			if cellWidth > remaining {
+				break
+			}
+			cell := m.renderWorkspace(i, name, cellWidth, markerCol)
 			if i == m.workspaceIdx {
 				activeLine = len(lines) + cell.cursorLine
 			}
 			cells = append(cells, cell)
 			rowHeight = max(rowHeight, len(cell.lines))
+			remaining -= cellWidth + mapGap
 		}
 		parts := make([]string, len(cells))
 		for line := range rowHeight {
@@ -79,7 +107,7 @@ func (m Model) renderMinimap(width, height int) []string {
 	return lines[start:min(start+height, len(lines))]
 }
 
-func (m Model) renderWorkspace(index, width int) workspaceCell {
+func (m Model) renderWorkspace(index int, name string, width, markerCol int) workspaceCell {
 	bg, fg := colCanvas, colTitleNorm
 	selected := index == m.workspaceIdx
 	prefix := "  "
@@ -87,23 +115,25 @@ func (m Model) renderWorkspace(index, width int) workspaceCell {
 		prefix = "▸ "
 		bg, fg = lipgloss.Color("#221F1C"), colTitleFocus
 	}
-	if index < 9 {
-		prefix += fmt.Sprintf("%d ", index+1)
-	}
 	base := lipgloss.NewStyle().Background(bg)
+	label := ansi.Hardwrap(prefix+name, width, true)
+	lines := strings.Split(base.Foreground(fg).Bold(selected).Render(label), "\n")
 	tasks := m.sectorTasks(index)
-	labelWidth := width
+	firstMarkerLine := 0
 	if len(tasks) > 0 {
-		labelWidth = max(1, width*3/5)
+		if markerCol >= width {
+			// The name uses the whole row. Start the markers below it.
+			markerCol = min(cursorW, width-1)
+			firstMarkerLine = len(lines)
+			lines = append(lines, base.Render(strings.Repeat(" ", markerCol)))
+		} else {
+			lines[0] += base.Render(strings.Repeat(" ", markerCol-lipgloss.Width(lines[0])))
+		}
 	}
-	label := base.Foreground(colAskBar).Render(prefix) +
-		base.Foreground(fg).Bold(selected).Render(truncateWidth(m.cfg.Sectors[index].Name, labelWidth-lipgloss.Width(prefix)))
-	label = base.Width(labelWidth).Render(label)
-	perLine := max(1, (width-labelWidth+1)/2)
-	lines := []string{label}
+	perLine := max(1, (width-markerCol+1)/2)
 	for i, task := range tasks {
 		if i > 0 && i%perLine == 0 {
-			lines = append(lines, base.Render(strings.Repeat(" ", labelWidth)))
+			lines = append(lines, base.Render(strings.Repeat(" ", markerCol)))
 		}
 		line := len(lines) - 1
 		if i%perLine > 0 {
@@ -114,7 +144,7 @@ func (m Model) renderWorkspace(index, width int) workspaceCell {
 	}
 	cursorLine := 0
 	if selected {
-		cursorLine = m.agentIdx / perLine
+		cursorLine = firstMarkerLine + m.agentIdx/perLine
 	}
 	cellStyle := base.Width(width).MaxWidth(width)
 	return workspaceCell{
@@ -144,7 +174,7 @@ func (m Model) mapMarker(task state.Session, style lipgloss.Style) (string, lipg
 func (m Model) renderCards(tasks []state.Session, width, height int) []string {
 	base := lipgloss.NewStyle().Background(colCanvas).Foreground(colTitleNorm)
 	if len(tasks) == 0 {
-		return []string{base.Render("empty · press n")}
+		return []string{base.Render(emptyWorkspaceHint)}
 	}
 
 	// A card has two content lines and a gap before the next card.
