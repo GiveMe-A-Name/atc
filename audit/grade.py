@@ -136,8 +136,33 @@ def grade_artifact(run, modules):
             immutable = hooks and (not replace or go(['test','-count=1','-overlay=overlay.json','./internal/hooks'],'original.log'))
             bits.append(int(immutable))
             runnable = bool(changed_packages) and hooks
+            failed_packages = {'internal/hooks'} if ok and not immutable else set()
             for i, pkg in enumerate(sorted(changed_packages - {'internal/hooks'})):
-                runnable &= go(['test','-count=1','./'+pkg],f'changed-{i}.log')
+                passed = go(['test','-count=1','./'+pkg],f'changed-{i}.log')
+                if not passed:
+                    failed_packages.add(pkg)
+                runnable &= passed
+    if failed_packages:
+        # A control that tests only hooks cannot validate another package. A
+        # long socket path, for example, can make untouched TUI tests fail in
+        # the jail. Never turn that failure into a candidate or selection score.
+        with tempfile.TemporaryDirectory() as directory:
+            reference = Path(directory)/'repo'
+            reference.mkdir()
+            for n in git(repo,'ls-tree','-r','--name-only','HEAD').decode().splitlines():
+                if n in ('go.mod','go.sum') or n.endswith('.go'):
+                    dest = reference/n
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    dest.write_bytes(git(repo,'show','HEAD:'+n))
+            with jail(reference,tmp,modules,None) as (prefix,env):
+                for i,pkg in enumerate(sorted(failed_packages)):
+                    if not any((reference/pkg).glob('*_test.go')):
+                        continue  # No pre-existing tests in a new package.
+                    with (tmp/f'baseline-{i}.log').open('w') as log:
+                        baseline = subprocess.run([*prefix,'go','test','-count=1','./'+pkg],cwd=reference,
+                                                  env=env,stdout=log,stderr=subprocess.STDOUT,timeout=240)
+                    if baseline.returncode:
+                        raise RuntimeError(f'grading infrastructure: unmodified {pkg} tests also failed; no selection')
     return dict(diff=diff, probes=bits, built=ok, changed_test_packages_passed=bool(runnable))
 
 

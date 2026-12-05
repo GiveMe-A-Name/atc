@@ -63,7 +63,8 @@ def model(cwd, private, model_name, system, request, tools):
            '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--system-prompt', system,
            '--output-format', 'stream-json', '--verbose']
     with (private/'transcript.jsonl').open('w') as out, (private/'stderr').open('w') as err:
-        run = subprocess.run(cmd, input=request, text=True, env=env, cwd=cwd, stdout=out, stderr=err, timeout=900)
+        timeout = P['worker_timeout_seconds'] if tools else 900  # leave the tool-free judge unchanged
+        run = subprocess.run(cmd, input=request, text=True, env=env, cwd=cwd, stdout=out, stderr=err, timeout=timeout)
     if run.returncode:
         raise RuntimeError(f'client exit {run.returncode}: inspect {private}')
     events = [json.loads(l) for l in (private/'transcript.jsonl').read_text().splitlines()]
