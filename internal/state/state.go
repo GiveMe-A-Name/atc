@@ -31,6 +31,7 @@ type Session struct {
 	AgentSessionID    string     `json:"agent_session_id,omitempty"`
 	CodexTurnID       string     `json:"codex_turn_id,omitempty"`
 	CodexInterrupted  bool       `json:"codex_interrupted,omitempty"`
+	CodexCompacting   bool       `json:"codex_compacting,omitempty"`
 	Title             string     `json:"title"`
 	TitleLocked       bool       `json:"title_locked,omitempty"`
 	RawState          string     `json:"raw_state"`

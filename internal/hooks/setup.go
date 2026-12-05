@@ -126,6 +126,8 @@ func setupCodex(path, atcBin string, dryRun bool) SetupReport {
 	}{
 		{"UserPromptSubmit", ""},
 		{"PreModelRequest", ""},
+		{"PreCompact", "manual"},
+		{"PostCompact", "manual"},
 		{"PreToolUse", "request_user_input"},
 		{"Interrupt", ""},
 		{"PermissionRequest", ""},

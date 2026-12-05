@@ -28,13 +28,13 @@ func mainAgentEvent(agent, event string, p map[string]any) bool {
 		if id != "" && thread != "" && id != thread {
 			return false
 		}
-		if event == "premodelrequest" {
-			switch firstString(p, "kind") {
-			case "", "sampling", "foreground_compaction":
-				return p != nil
-			default:
-				return false
-			}
+		switch event {
+		case "premodelrequest":
+			// Compaction model requests are attempts, not task boundaries.
+			kind := firstString(p, "kind")
+			return p != nil && (kind == "" || kind == "sampling")
+		case "precompact", "postcompact":
+			return firstString(p, "trigger") == "manual" && sanitizeSessionID(id) != "" && firstString(p, "turn_id") != ""
 		}
 	}
 	return true
@@ -50,7 +50,8 @@ func canBindConversation(s state.Session, agent, event, id string, p map[string]
 	case "agy":
 		return s.AgentSessionID == "" && (event == "sessionstart" || event == "preinvocation")
 	case "codex":
-		if event != "userpromptsubmit" && !(event == "premodelrequest" && s.AgentSessionID == "" && firstString(p, "kind") == "sampling") {
+		unbound := s.AgentSessionID == ""
+		if event != "userpromptsubmit" && !(unbound && (event == "precompact" || (event == "premodelrequest" && firstString(p, "kind") == "sampling"))) {
 			return false
 		}
 		if path := firstString(p, "transcript_path"); path != "" {
@@ -110,18 +111,36 @@ func acceptCodexTurn(s *state.Session, event, turn string) bool {
 	if turn == "" {
 		return true
 	}
-	if turn != s.CodexTurnID {
-		if s.CodexTurnID != "" && event != "userpromptsubmit" && !(event == "premodelrequest" && (s.RawState == state.StateReady || s.RawState == state.StateIdle)) {
+	newTurn := turn != s.CodexTurnID
+	// Only a manual start can open a compaction turn, and only its matching
+	// completion can finish it. Replayed boundaries must not change the card.
+	switch event {
+	case "precompact":
+		if !newTurn {
+			return false
+		}
+	case "postcompact":
+		if newTurn || !s.CodexCompacting {
+			return false
+		}
+	}
+	if newTurn {
+		if s.CodexTurnID != "" && event != "userpromptsubmit" && event != "precompact" && !(event == "premodelrequest" && (s.RawState == state.StateReady || s.RawState == state.StateIdle)) {
 			return false
 		}
 		s.CodexTurnID = turn
 		s.CodexInterrupted = false
+		s.CodexCompacting = event == "precompact"
 	}
 	if s.CodexInterrupted {
 		return false
 	}
-	if event == "interrupt" {
+	switch event {
+	case "interrupt":
 		s.CodexInterrupted = true
+		s.CodexCompacting = false
+	case "postcompact":
+		s.CodexCompacting = false
 	}
 	return true
 }

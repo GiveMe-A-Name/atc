@@ -98,6 +98,7 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 			s.AgentSessionID = nativeID
 			s.CodexTurnID = ""
 			s.CodexInterrupted = false
+			s.CodexCompacting = false
 		}
 		if agent == "codex" && !acceptCodexTurn(s, ev, turnID) {
 			return false
@@ -216,15 +217,14 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 
 	case "codex":
 		switch ev {
+		case "precompact":
+			s.SetWorking()
+		case "postcompact":
+			s.SetReady(now)
 		case "premodelrequest":
+			// /goal can start sampling without UserPromptSubmit.
 			switch s.RawState {
-			case "", state.StateIdle, state.StateAsk, state.StatePerm:
-				// /goal can start sampling without UserPromptSubmit. A standalone
-				// compaction can also run while idle without starting a goal turn.
-				if firstString(payload, "kind") != "foreground_compaction" {
-					s.SetWorking()
-				}
-			case state.StateReady:
+			case "", state.StateIdle, state.StateAsk, state.StatePerm, state.StateReady:
 				s.SetWorking()
 			}
 		case "interrupt":

@@ -20,6 +20,8 @@ func TestSetupActivityHooksPreservesOtherCommands(t *testing.T) {
 		{"claude", ".claude/settings.json", "PostToolBatch", ""},
 		{"claude", ".claude/settings.json", "PostToolUseFailure", ""},
 		{"codex", ".codex/hooks.json", "PreModelRequest", ""},
+		{"codex", ".codex/hooks.json", "PreCompact", "manual"},
+		{"codex", ".codex/hooks.json", "PostCompact", "manual"},
 		{"codex", ".codex/hooks.json", "PreToolUse", "request_user_input"},
 		{"codex", ".codex/hooks.json", "PostToolUse", "request_user_input"},
 		{"codex", ".codex/hooks.json", "Interrupt", ""},
