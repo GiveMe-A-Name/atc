@@ -27,15 +27,16 @@ func TestSpaceMarksCompletedCardSeenAndRetainsReplyPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Now()
-	if err := store.Save(state.Session{
+	session := state.Session{
 		ID:        "s1",
 		Sector:    "alpha",
 		Agent:     "agy",
 		Title:     "提交并创建 PR",
-		RawState:  state.StateWorking,
 		CreatedAt: base,
 		UpdatedAt: base,
-	}); err != nil {
+	}
+	session.SetWorking()
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +77,7 @@ func TestSpaceMarksCompletedCardSeenAndRetainsReplyPreview(t *testing.T) {
 		t.Fatalf("expected nil cmd from Space mark-seen, got %v", cmd)
 	}
 	got, _ := store.Load("s1")
-	if got.RawState != state.StateReady || !got.SeenAfterComplete || got.LastReply != "已完成提交并创建 PR #2" {
+	if got.Status().RawState != state.StateReady || !got.Status().SeenAfterComplete || got.Status().LastReply != "已完成提交并创建 PR #2" {
 		t.Fatalf("expected ready+seen with LastReply retained, got %+v", got)
 	}
 	idleView := m.View()
@@ -105,12 +106,15 @@ func TestSpaceIgnoresNonReadyStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Now()
-	seed := []state.Session{
-		{ID: "work", Sector: "alpha", Agent: "claude", Title: "t-work", RawState: state.StateWorking, CreatedAt: base.Add(time.Second)},
-		{ID: "ask", Sector: "alpha", Agent: "agy", Title: "t-ask", RawState: state.StateAsk, Reason: "confirm", CreatedAt: base.Add(2 * time.Second)},
-		{ID: "perm", Sector: "alpha", Agent: "claude", Title: "t-perm", RawState: state.StatePerm, Reason: "permission", CreatedAt: base.Add(3 * time.Second)},
-		{ID: "err", Sector: "alpha", Agent: "codex", Title: "t-err", RawState: state.StateErr, Reason: "network", CreatedAt: base.Add(4 * time.Second)},
-	}
+	working := state.Session{ID: "work", Sector: "alpha", Agent: "claude", Title: "t-work", CreatedAt: base.Add(time.Second)}
+	working.SetWorking()
+	ask := state.Session{ID: "ask", Sector: "alpha", Agent: "agy", Title: "t-ask", CreatedAt: base.Add(2 * time.Second)}
+	ask.SetAsk("confirm")
+	perm := state.Session{ID: "perm", Sector: "alpha", Agent: "claude", Title: "t-perm", CreatedAt: base.Add(3 * time.Second)}
+	perm.SetPerm("permission")
+	failed := state.Session{ID: "err", Sector: "alpha", Agent: "codex", Title: "t-err", CreatedAt: base.Add(4 * time.Second)}
+	failed.SetErr("network")
+	seed := []state.Session{working, ask, perm, failed}
 	for _, s := range seed {
 		if err := store.Save(s); err != nil {
 			t.Fatal(err)
@@ -139,7 +143,7 @@ func TestSpaceIgnoresNonReadyStates(t *testing.T) {
 		}
 		m, _ = pressSpace(m)
 		got, _ := store.Load(tc.id)
-		if got.RawState != tc.wantState || got.SeenAfterComplete {
+		if got.Status().RawState != tc.wantState || got.Status().SeenAfterComplete {
 			t.Fatalf("Space mutated non-ready session %s: %+v", tc.id, got)
 		}
 		m, _ = boardKey(m, "j")
@@ -152,10 +156,11 @@ func TestSpaceOnConcurrentlyRemovedSessionReloadsWithoutError(t *testing.T) {
 		t.Fatal(err)
 	}
 	doneAt := time.Now().Add(-time.Minute)
-	if err := store.Save(state.Session{
+	session := state.Session{
 		ID: "gone", Sector: "alpha", Agent: "claude", Title: "vanished",
-		RawState: state.StateReady, CompletedAt: &doneAt,
-	}); err != nil {
+	}
+	session.SetReady(doneAt)
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 	m := tui.New(config.Config{

@@ -1,0 +1,127 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Run start/review/verify-head from the task's linked worktree; run rebuild on main.
+
+  delivery start BRANCH             Check a clean start at local origin/main; record base.
+  delivery review BRANCH BASE       With HEAD still at BASE, print the staged tree ID
+                                    and patch. Start follow-ups at a verified head.
+  delivery verify-head BRANCH BASE TREE
+                                    Require one clean commit directly on BASE with
+                                    no other parents and the exact reviewed tree;
+                                    record head for comparison with the PR head SHA.
+  delivery rebuild PRE_MERGE MERGE   On already-synced main, rebuild ./atc offline only
+                                    if the merged PR's net changes touch a .go file.
+
+Use full commit IDs. Supply the externally verified PR merge SHA and main tip just
+before integration (the first parent for a squash/merge, before the first replayed
+commit for a rebase). Checking origin identity/freshness, review and sync are separate.
+USAGE
+}
+fail() { printf 'delivery: %s\n' "$*" >&2; exit 1; }
+
+case ${1:-} in
+    --help|-h) usage; exit 0 ;;
+    start)       [ "$#" -eq 2 ] || fail 'usage: delivery start BRANCH' ;;
+    review)      [ "$#" -eq 3 ] || fail 'usage: delivery review BRANCH BASE' ;;
+    verify-head) [ "$#" -eq 4 ] || fail 'usage: delivery verify-head BRANCH BASE TREE' ;;
+    rebuild)     [ "$#" -eq 3 ] || fail 'usage: delivery rebuild PRE_MERGE MERGE' ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+export GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+ref=$(git symbolic-ref --quiet HEAD) || fail 'detached HEAD'
+
+clean() {
+    status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none -- . "$@")
+    [ -z "$status" ] || fail 'worktree is not clean (staged, unstaged or untracked changes)'
+}
+synced() {
+    origin_main=$(git rev-parse --verify refs/remotes/origin/main)
+    [ "$head" = "$origin_main" ] || fail 'HEAD does not match local origin/main'
+}
+commit_id() {
+    id=$(git rev-parse --verify --end-of-options "$1^{commit}") || return 1
+    [ "$id" = "$1" ] || fail 'supply the full recorded commit ID, not a moving ref'
+    printf '%s\n' "$id"
+}
+
+if [ "$1" = rebuild ]; then
+    [ "$ref" = refs/heads/main ] || fail 'rebuild requires the main checkout'
+    head=$(git rev-parse --verify HEAD)
+    clean
+    synced
+    before=$(commit_id "$2")
+    merge=$(commit_id "$3")
+    [ "$before" != "$merge" ] && git merge-base --is-ancestor "$before" "$merge" || fail 'invalid pre-merge base'
+    git merge-base --is-ancestor "$merge" "$head" || fail 'main does not contain the merge commit'
+    # Disable rename pairing so a .go name on either side counts, at any depth.
+    if git diff --quiet --no-ext-diff --no-renames "$before" "$merge" -- '*.go'; then
+        printf 'No Go changes in the merged PR; skipped rebuild.\n'
+        exit 0
+    else
+        [ "$?" -eq 1 ] || fail 'could not check the merged changes'
+    fi
+
+    safe_output() {
+        git check-ignore -q -- atc || fail './atc must be ignored and untracked'
+        [ ! -L ./atc ] && { [ ! -e ./atc ] || [ -f ./atc ]; } || fail './atc is not a regular file'
+    }
+    safe_output
+    tmp=$(mktemp -d ./.delivery-build.XXXXXXXX)
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    GOWORK=off GOPROXY=off GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local \
+        go build -mod=readonly -o "$tmp/atc" ./cmd/atc || fail 'offline Go build failed'
+    [ -f "$tmp/atc" ] && [ ! -L "$tmp/atc" ] && [ -x "$tmp/atc" ] && "$tmp/atc" --help >/dev/null || fail 'built executable failed its help check'
+    [ "$(git symbolic-ref --quiet HEAD)" = refs/heads/main ] && [ "$(git rev-parse HEAD)" = "$head" ] || fail 'main changed during build'
+    clean ":(exclude)${tmp#./}"
+    synced
+    safe_output
+    mv -f "$tmp/atc" ./atc
+    printf 'Rebuilt ./atc at %s and verified --help.\n' "$head"
+    exit 0
+fi
+
+git_dir=$(git rev-parse --absolute-git-dir)
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+[ "$git_dir" != "$common" ] || fail 'use a separate linked worktree, not the primary checkout'
+branch=${ref#refs/heads/}
+[ "$ref" != refs/heads/main ] || fail 'main is not a task branch'
+[ "$ref" = "refs/heads/$2" ] || fail "expected task branch '$2', found '$branch'"
+head=$(git rev-parse --verify 'HEAD^{commit}')
+
+if [ "$1" = start ]; then
+    clean
+    synced
+    printf 'worktree=%s\nbranch=%s\nbase=%s\n' "$root" "$branch" "$head"
+    exit 0
+fi
+
+base=$(commit_id "$3")
+base_tree=$(git rev-parse "$base^{tree}")
+
+if [ "$1" = review ]; then
+    [ "$head" = "$base" ] || fail 'HEAD must equal the review base; do not skip intervening commits'
+    git diff --quiet --no-ext-diff --ignore-submodules=none -- || fail 'unstaged or unresolved changes; review would omit them'
+    others=$(git ls-files --others --exclude-standard)
+    [ -z "$others" ] || fail 'untracked files; stage intended files or move them out of the worktree'
+    # Snapshot the index without staging files. Use the very same immutable tree
+    # for the patch and later commit check, not two successive reads of the index.
+    tree=$(git write-tree)
+    [ "$tree" != "$base_tree" ] || fail 'no staged changes against the recorded base'
+    printf 'base=%s\ntree=%s\n\n' "$base" "$tree"
+    exec git --no-pager diff --no-color --no-ext-diff --no-textconv --binary --full-index \
+        --ignore-submodules=none "$base" "$tree" --
+fi
+
+clean
+parents=$(git rev-parse "$head^@")
+[ "$parents" = "$base" ] || fail 'HEAD must be a single-parent commit directly on the review base'
+tree=$(git rev-parse "$head^{tree}")
+[ "$tree" != "$base_tree" ] && [ "$tree" = "$4" ] || fail 'HEAD does not contain the reviewed changes'
+printf 'branch=%s\nbase=%s\nhead=%s\n' "$branch" "$base" "$head"

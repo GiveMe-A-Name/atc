@@ -21,9 +21,11 @@ func TestShellHintVisibleWithAndWithoutCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(state.Session{
-		ID: "s1", Sector: "alpha", Agent: "claude", Title: "shell-task", RawState: state.StateIdle,
-	}); err != nil {
+	session := state.Session{
+		ID: "s1", Sector: "alpha", Agent: "claude", Title: "shell-task",
+	}
+	session.SetIdle()
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Config{
@@ -144,10 +146,12 @@ func TestOpenShellWithAndWithoutCardsCreatesNoSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Now()
-	if err := store.Save(state.Session{
+	session := state.Session{
 		ID: "s1", Sector: "alpha", Agent: "claude", Title: "existing-task",
-		RawState: state.StateIdle, CreatedAt: base,
-	}); err != nil {
+		CreatedAt: base,
+	}
+	session.SetIdle()
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Config{
@@ -200,10 +204,12 @@ func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
 	}
 	base := time.Now()
 	for i, id := range []string{"a1", "a2"} {
-		if err := store.Save(state.Session{
+		session := state.Session{
 			ID: id, Sector: "alpha", Agent: "claude", Title: "task-" + id,
-			RawState: state.StateIdle, CreatedAt: base.Add(time.Duration(i) * time.Second),
-		}); err != nil {
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		}
+		session.SetIdle()
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -260,9 +266,11 @@ func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(state.Session{
-		ID: "s1", Sector: "alpha", Agent: "claude", Title: "modal-task", RawState: state.StateIdle,
-	}); err != nil {
+	session := state.Session{
+		ID: "s1", Sector: "alpha", Agent: "claude", Title: "modal-task",
+	}
+	session.SetIdle()
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Config{

@@ -66,13 +66,17 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	}
 
 	base := time.Now()
-	seed := []state.Session{
-		{ID: "1", Sector: "alpha", Agent: "claude", Title: "t1", RawState: state.StateWorking, CreatedAt: base},
-		{ID: "2", Sector: "alpha", Agent: "codex", Title: "t2", RawState: state.StateAsk, Reason: "confirm", CreatedAt: base.Add(time.Second)},
-		{ID: "3", Sector: "alpha", Agent: "agy", Title: "t3", RawState: state.StateReady, CreatedAt: base.Add(2 * time.Second)},
-		{ID: "4", Sector: "alpha", Agent: "claude", Title: "t4", RawState: state.StatePerm, Reason: "permission", CreatedAt: base.Add(3 * time.Second)},
-		{ID: "5", Sector: "alpha", Agent: "agy", Title: "t5", RawState: state.StateErr, Reason: "network", CreatedAt: base.Add(4 * time.Second)},
-	}
+	working := state.Session{ID: "1", Sector: "alpha", Agent: "claude", Title: "t1", CreatedAt: base}
+	working.SetWorking()
+	ask := state.Session{ID: "2", Sector: "alpha", Agent: "codex", Title: "t2", CreatedAt: base.Add(time.Second)}
+	ask.SetAsk("confirm")
+	ready := state.Session{ID: "3", Sector: "alpha", Agent: "agy", Title: "t3", CreatedAt: base.Add(2 * time.Second)}
+	ready.SetReady(time.Now())
+	perm := state.Session{ID: "4", Sector: "alpha", Agent: "claude", Title: "t4", CreatedAt: base.Add(3 * time.Second)}
+	perm.SetPerm("permission")
+	failed := state.Session{ID: "5", Sector: "alpha", Agent: "agy", Title: "t5", CreatedAt: base.Add(4 * time.Second)}
+	failed.SetErr("network")
+	seed := []state.Session{working, ask, ready, perm, failed}
 	for _, s := range seed {
 		if err := store.Save(s); err != nil {
 			t.Fatalf("Save: %v", err)
@@ -129,7 +133,7 @@ func TestNavigationOverflowAndSessionStatuses(t *testing.T) {
 	um, _ = m.Update(tui.AttachDoneMsg{SessionID: "3"})
 	m = um.(tui.Model)
 	s3, _ := store.Load("3")
-	if s3.RawState != state.StateReady || !s3.SeenAfterComplete || !strings.Contains(m.View(), "⠙ ! – ? ×") {
+	if s3.Status().RawState != state.StateReady || !s3.Status().SeenAfterComplete || !strings.Contains(m.View(), "⠙ ! – ? ×") {
 		t.Fatalf("expected session 3 to retain its reported completion and display as idle after inspection: %+v", s3)
 	}
 
@@ -175,11 +179,13 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 		Sectors:      []config.Sector{{Name: "alpha", Path: "/tmp/a"}},
 	}
 	base := time.Now()
-	sessions := []state.Session{
-		{ID: "1", Sector: "alpha", Agent: "claude", Title: "task-one", RawState: state.StateWorking, CreatedAt: base},
-		{ID: "2", Sector: "alpha", Agent: "codex", Title: "", RawState: state.StateIdle, CreatedAt: base.Add(time.Second)},
-		{ID: "3", Sector: "alpha", Agent: "agy", Title: "", RawState: state.StateErr, Reason: "network", CreatedAt: base.Add(2 * time.Second)},
-	}
+	working := state.Session{ID: "1", Sector: "alpha", Agent: "claude", Title: "task-one", CreatedAt: base}
+	working.SetWorking()
+	idle := state.Session{ID: "2", Sector: "alpha", Agent: "codex", Title: "", CreatedAt: base.Add(time.Second)}
+	idle.SetIdle()
+	failed := state.Session{ID: "3", Sector: "alpha", Agent: "agy", Title: "", CreatedAt: base.Add(2 * time.Second)}
+	failed.SetErr("network")
+	sessions := []state.Session{working, idle, failed}
 	for _, s := range sessions {
 		if err := store.Save(s); err != nil {
 			t.Fatalf("Save: %v", err)

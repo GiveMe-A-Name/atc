@@ -25,117 +25,125 @@ const (
 )
 
 type Session struct {
-	ID                string     `json:"id"`
-	Sector            string     `json:"sector"`
-	Agent             string     `json:"agent"`
-	AgentSessionID    string     `json:"agent_session_id,omitempty"`
-	CodexTurnID       string     `json:"codex_turn_id,omitempty"`
-	CodexInterrupted  bool       `json:"codex_interrupted,omitempty"`
-	CodexCompacting   bool       `json:"codex_compacting,omitempty"`
-	Title             string     `json:"title"`
-	TitleLocked       bool       `json:"title_locked,omitempty"`
+	ID               string    `json:"id"`
+	Sector           string    `json:"sector"`
+	Agent            string    `json:"agent"`
+	AgentSessionID   string    `json:"agent_session_id,omitempty"`
+	CodexTurnID      string    `json:"codex_turn_id,omitempty"`
+	CodexInterrupted bool      `json:"codex_interrupted,omitempty"`
+	CodexCompacting  bool      `json:"codex_compacting,omitempty"`
+	Title            string    `json:"title"`
+	TitleLocked      bool      `json:"title_locked,omitempty"`
+	Cwd              string    `json:"cwd"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	status           Status
+}
+
+// Status is a snapshot; only Session's transition methods change stored status.
+type Status struct {
 	RawState          string     `json:"raw_state"`
 	Reason            string     `json:"reason,omitempty"`
-	Cwd               string     `json:"cwd"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
 	CompletedAt       *time.Time `json:"completed_at,omitempty"`
 	SeenAfterComplete bool       `json:"seen_after_complete,omitempty"`
 	LastReply         string     `json:"last_reply,omitempty"`
 }
 
+func (s Session) Status() Status {
+	status := s.status
+	if status.CompletedAt != nil {
+		at := *status.CompletedAt
+		status.CompletedAt = &at
+	}
+	return status
+}
+
+// Keep the flat session JSON shared by existing records, hooks and live boards.
+// sessionFields has Session's fields but not its JSON methods.
+type sessionFields Session
+type sessionJSON struct {
+	*sessionFields
+	*Status
+}
+
+func (s Session) MarshalJSON() ([]byte, error) {
+	return json.Marshal(sessionJSON{(*sessionFields)(&s), &s.status})
+}
+
+func (s *Session) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, &sessionJSON{(*sessionFields)(s), &s.status})
+}
+
 // IsCleanIdle reports whether the session is already in a clean idle state
 // with no stale status metadata left to clear.
 func (s Session) IsCleanIdle() bool {
-	return s.RawState == StateIdle && s.Reason == "" && s.CompletedAt == nil && !s.SeenAfterComplete && s.LastReply == ""
+	return s.status == (Status{RawState: StateIdle})
 }
 
 // State transition methods are the single owner of Session status fields so callers
 // cannot leave stale Reason, CompletedAt, SeenAfterComplete, or LastReply values behind.
 
 func (s *Session) SetIdle() {
-	s.RawState = StateIdle
-	s.Reason = ""
-	s.CompletedAt = nil
-	s.SeenAfterComplete = false
-	s.LastReply = ""
+	s.status = Status{RawState: StateIdle}
 }
 
 func (s *Session) SetWorking() {
-	s.RawState = StateWorking
-	s.Reason = ""
-	s.CompletedAt = nil
-	s.SeenAfterComplete = false
-	s.LastReply = ""
+	s.status = Status{RawState: StateWorking}
 }
 
 func (s *Session) SetReady(at time.Time) {
-	s.RawState = StateReady
-	s.Reason = ""
-	t := at
-	s.CompletedAt = &t
-	s.SeenAfterComplete = false
-	s.LastReply = ""
+	s.status = Status{RawState: StateReady, CompletedAt: &at}
 }
 
 func (s *Session) SetLastReply(reply string) {
-	if s.RawState == StateReady {
-		s.LastReply = strings.TrimSpace(reply)
+	if s.status.RawState == StateReady {
+		s.status.LastReply = strings.TrimSpace(reply)
 	}
 }
 
 func (s *Session) SetAsk(reason string) {
-	s.RawState = StateAsk
-	s.Reason = strings.TrimSpace(reason)
-	if s.Reason == "" {
-		s.Reason = "confirm"
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "confirm"
 	}
-	s.CompletedAt = nil
-	s.SeenAfterComplete = false
-	s.LastReply = ""
+	s.status = Status{RawState: StateAsk, Reason: reason}
 }
 
 func (s *Session) SetPerm(reason string) {
-	s.RawState = StatePerm
-	s.Reason = strings.TrimSpace(reason)
-	if s.Reason == "" {
-		s.Reason = "permission"
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "permission"
 	}
-	s.CompletedAt = nil
-	s.SeenAfterComplete = false
-	s.LastReply = ""
+	s.status = Status{RawState: StatePerm, Reason: reason}
 }
 
 func (s *Session) SetErr(reason string) {
-	s.RawState = StateErr
-	s.Reason = strings.TrimSpace(reason)
-	if s.Reason == "" {
-		s.Reason = "error"
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "error"
 	}
-	s.CompletedAt = nil
-	s.SeenAfterComplete = false
-	s.LastReply = ""
+	s.status = Status{RawState: StateErr, Reason: reason}
 }
 
 func (s *Session) MarkSeen() {
-	if s.RawState == StateReady {
-		s.SeenAfterComplete = true
+	if s.status.RawState == StateReady {
+		s.status.SeenAfterComplete = true
 	}
 }
 
 func (s *Session) ResumeIfCompleted() {
-	if s.RawState == StateReady {
+	if s.status.RawState == StateReady {
 		s.SetWorking()
 	}
 }
 
 // EffectiveState displays an acknowledged completion as idle without losing its reply.
 func (s Session) EffectiveState() string {
-	switch s.RawState {
+	switch s.status.RawState {
 	case StateWorking, StateErr, StatePerm, StateAsk:
-		return s.RawState
+		return s.status.RawState
 	case StateReady:
-		if !s.SeenAfterComplete {
+		if !s.status.SeenAfterComplete {
 			return StateReady
 		}
 	}

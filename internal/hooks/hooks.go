@@ -183,21 +183,21 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 		case "posttooluse", "posttoolusefailure":
 			if interrupted, _ := payload["is_interrupt"].(bool); ev == "posttoolusefailure" && interrupted {
 				s.SetIdle()
-			} else if nestedToolName(payload) == "AskUserQuestion" && s.RawState == state.StateAsk {
+			} else if nestedToolName(payload) == "AskUserQuestion" && s.Status().RawState == state.StateAsk {
 				s.SetWorking()
 			}
 		case "posttoolbatch":
 			// Other tools in a parallel batch can finish during an approval prompt.
-			if s.RawState == state.StatePerm {
+			if s.Status().RawState == state.StatePerm {
 				s.SetWorking()
 			}
 		case "notification":
-			ntype := strings.ToLower(firstString(payload, "notification_type", "type", "matcher", "message"))
+			ntype := strings.ToLower(firstString(payload, "notification_type", "type", "matcher"))
 			if strings.Contains(ntype, "error") || strings.Contains(ntype, "fail") {
 				s.SetErr(classifyErrorReason(ntype))
 			} else if strings.Contains(ntype, "permission") {
 				applyClaudePermission(s, payload)
-			} else if ntype == "elicitation_dialog" && s.RawState != state.StateAsk {
+			} else if ntype == "elicitation_dialog" && s.Status().RawState != state.StateAsk {
 				s.SetAsk(singleLinePreview(stripTerminalControls(firstString(payload, "message"))))
 			}
 		case "stopfailure":
@@ -223,7 +223,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			s.SetReady(now)
 		case "premodelrequest":
 			// /goal can start sampling without UserPromptSubmit.
-			switch s.RawState {
+			switch s.Status().RawState {
 			case "", state.StateIdle, state.StateAsk, state.StatePerm, state.StateReady:
 				s.SetWorking()
 			}
@@ -250,7 +250,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetLastReply(reply)
 			}
 		case "posttooluse":
-			if s.RawState == state.StateAsk && nestedToolName(payload) == "request_user_input" {
+			if s.Status().RawState == state.StateAsk && nestedToolName(payload) == "request_user_input" {
 				s.SetWorking()
 			}
 		}
@@ -263,7 +263,7 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetAsk("confirm")
 			}
 		case "posttooluse":
-			if s.RawState == state.StateAsk && nestedToolName(payload) == "ask_question" {
+			if s.Status().RawState == state.StateAsk && nestedToolName(payload) == "ask_question" {
 				s.SetWorking()
 			}
 		case "stop":
@@ -288,10 +288,10 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 func applyClaudePermission(s *state.Session, payload map[string]any) {
 	tool := nestedToolName(payload)
 	if tool == "AskUserQuestion" {
-		if preview := questionPreview(payload); preview != "" || s.RawState != state.StateAsk {
+		if preview := questionPreview(payload); preview != "" || s.Status().RawState != state.StateAsk {
 			s.SetAsk(preview)
 		}
-	} else if tool != "" || s.RawState != state.StateAsk {
+	} else if tool != "" || s.Status().RawState != state.StateAsk {
 		s.SetPerm("permission")
 	}
 }

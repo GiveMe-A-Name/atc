@@ -392,9 +392,10 @@ func (m *sessionMinimap) detailContent(s state.Session, w, rows int, card lipglo
 		}
 	}
 
-	preview := mapText(s.LastReply)
+	status := s.Status()
+	preview := mapText(status.LastReply)
 	if preview == "" {
-		preview = mapText(s.Reason)
+		preview = mapText(status.Reason)
 	}
 	if preview != "" && len(lines) < rows {
 		room := min(2, max(1, rows-len(lines)-len(tail)))

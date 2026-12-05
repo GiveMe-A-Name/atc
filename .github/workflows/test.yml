@@ -1,0 +1,35 @@
+name: Go tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26 # ARM64, the release architecture
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install pinned zmx for the terminal integration tests
+        run: |
+          archive_dir=$(mktemp -d)
+          bin_dir=$(mktemp -d)
+          archive="$archive_dir/zmx.tar.gz"
+          curl --fail --silent --show-error --location https://github.com/neurosnap/zmx/releases/download/v1.0.2/zmx-1.0.2-macos-aarch64.tar.gz -o "$archive"
+          printf '%s  %s\n' 340732b4c4251162487e7865af05b29c45b5ebb667647452916f37253c5e6565 "$archive" | shasum -a 256 --check
+          tar -xOzf "$archive" zmx > "$bin_dir/zmx"
+          chmod +x "$bin_dir/zmx"
+          printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+      - name: Run guard, behavior and PTY tests
+        run: |
+          zmx version
+          python3 --version
+          go test -count=1 ./...

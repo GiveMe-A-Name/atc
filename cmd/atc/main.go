@@ -215,9 +215,9 @@ func runList(args []string) error {
 		return nil
 	}
 	for _, s := range sessions {
-		reason := ""
-		if s.Reason != "" {
-			reason = " (" + s.Reason + ")"
+		reason := s.Status().Reason
+		if reason != "" {
+			reason = " (" + reason + ")"
 		}
 		fmt.Printf("%-10s %-14s %-8s %-20s %-6s%s\n", s.ID, s.Sector, s.Agent, s.Title, s.EffectiveState(), reason)
 	}

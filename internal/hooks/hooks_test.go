@@ -1,6 +1,7 @@
 package hooks_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,10 +28,10 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		Sector:    "alpha",
 		Agent:     "claude",
 		Title:     "",
-		RawState:  state.StateIdle,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+	sess.SetIdle()
 	if err := store.Save(sess); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -41,8 +42,8 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Handle UserPromptSubmit: %v", err)
 	}
 	got, _ := store.Load("sess1")
-	if got.Title != "Fix OAuth token refresh flow" || got.RawState != state.StateWorking {
-		t.Fatalf("after UserPromptSubmit: title=%q state=%q", got.Title, got.RawState)
+	if got.Title != "Fix OAuth token refresh flow" || got.Status().RawState != state.StateWorking {
+		t.Fatalf("after UserPromptSubmit: title=%q state=%q", got.Title, got.Status().RawState)
 	}
 
 	// 2. PermissionRequest switches to perm without letting notification/error messages overwrite title.
@@ -51,7 +52,7 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Handle PermissionRequest: %v", err)
 	}
 	got, _ = store.Load("sess1")
-	if got.RawState != state.StatePerm || got.Reason != "permission" || got.Title != "Fix OAuth token refresh flow" {
+	if got.Status().RawState != state.StatePerm || got.Status().Reason != "permission" || got.Title != "Fix OAuth token refresh flow" {
 		t.Fatalf("after PermissionRequest: %+v", got)
 	}
 
@@ -61,7 +62,7 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Handle Stop: %v", err)
 	}
 	got, _ = store.Load("sess1")
-	if got.RawState != state.StateReady || got.CompletedAt == nil || got.Title != "Fix OAuth token refresh flow" {
+	if got.Status().RawState != state.StateReady || got.Status().CompletedAt == nil || got.Title != "Fix OAuth token refresh flow" {
 		t.Fatalf("after Stop: %+v", got)
 	}
 
@@ -80,7 +81,7 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Handle agy error stop: %v", err)
 	}
 	got, _ = store.Load("sess1")
-	if got.RawState != state.StateErr || got.Reason != "network" {
+	if got.Status().RawState != state.StateErr || got.Status().Reason != "network" {
 		t.Fatalf("expected err/network, got %+v", got)
 	}
 
@@ -100,8 +101,45 @@ func TestHandleLifecycleAndAutoTitle(t *testing.T) {
 		t.Fatalf("Handle codex env fallback: %v", err)
 	}
 	got, _ = store.Load("sess1")
-	if got.RawState != state.StateWorking || got.Title != "manual-title" {
-		t.Fatalf("expected working with locked title preserved, got state=%q title=%q", got.RawState, got.Title)
+	if got.Status().RawState != state.StateWorking || got.Title != "manual-title" {
+		t.Fatalf("expected working with locked title preserved, got state=%q title=%q", got.Status().RawState, got.Title)
+	}
+}
+
+func TestRenamePreservesExistingSessionStatusOnDisk(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fields := range []map[string]any{
+		{"raw_state": "ready", "completed_at": "2025-01-02T03:04:05Z", "seen_after_complete": true, "last_reply": "Previous reply"},
+		{"raw_state": "err", "reason": "network"},
+	} {
+		fields["id"] = "legacy"
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(store.Path("legacy"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := hooks.Rename(store, "legacy", "Renamed task"); err != nil {
+			t.Fatal(err)
+		}
+		data, err = os.ReadFile(store.Path("legacy"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]any
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		fields["title"] = "Renamed task"
+		for k, want := range fields {
+			if record[k] != want {
+				t.Errorf("on-disk %s after rename: got %v, want %v", k, record[k], want)
+			}
+		}
 	}
 }
 
@@ -114,14 +152,15 @@ func TestLatestSubstantivePromptTitle(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	now := time.Now()
-	if err := store.Save(state.Session{
+	session := state.Session{
 		ID:        "sess-title",
 		Sector:    "alpha",
 		Agent:     "claude",
-		RawState:  state.StateIdle,
 		CreatedAt: now,
 		UpdatedAt: now,
-	}); err != nil {
+	}
+	session.SetIdle()
+	if err := store.Save(session); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -216,7 +255,9 @@ func TestCodexGoalTurnsWithoutPromptSubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(state.Session{ID: "goal", Agent: "codex", RawState: state.StateIdle}); err != nil {
+	session := state.Session{ID: "goal", Agent: "codex"}
+	session.SetIdle()
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,8 +276,8 @@ func TestCodexGoalTurnsWithoutPromptSubmit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.RawState != step.want {
-			t.Fatalf("after %s %s: got %s, want %s", step.event, step.payload, got.RawState, step.want)
+		if got.Status().RawState != step.want {
+			t.Fatalf("after %s %s: got %s, want %s", step.event, step.payload, got.Status().RawState, step.want)
 		}
 	}
 }
@@ -253,6 +294,9 @@ func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
 		{"claude running task", "claude", "Stop", `{"background_tasks":[{"type":"shell","status":"running"}]}`, state.StateWorking},
 		{"claude idle reminder after completion", "claude", "Notification", `{"notification_type":"idle_prompt","message":"Claude is waiting for your input"}`, state.StateReady},
 		{"claude untyped notification", "claude", "Notification", `{"message":"Waiting for input"}`, state.StateReady},
+		{"message alone cannot declare a dialog", "claude", "Notification", `{"message":"elicitation_dialog"}`, state.StateReady},
+		{"incidental error text is not an error event", "claude", "Notification", `{"message":"No errors. Waiting for your input."}`, state.StateReady},
+		{"incidental permission text is not an approval request", "claude", "Notification", `{"message":"No permission needed."}`, state.StateReady},
 		{"claude informational notification", "claude", "Notification", `{"notification_type":"auth_success"}`, state.StateReady},
 		{"claude scheduled wakeup", "claude", "Stop", `{"background_tasks":[],"session_crons":[{"recurring":true}]}`, state.StateReady},
 		{"claude failed with a running task", "claude", "Stop", `{"error":"timeout","background_tasks":[{"status":"running"}]}`, state.StateErr},
@@ -264,7 +308,9 @@ func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := time.Now()
-			if err := store.Save(state.Session{ID: "s1", Agent: tc.agent, RawState: state.StateReady, CompletedAt: &start}); err != nil {
+			session := state.Session{ID: "s1", Agent: tc.agent}
+			session.SetReady(start)
+			if err := store.Save(session); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := hooks.Handle(store, tc.agent, tc.event, "s1", strings.NewReader(tc.payload)); err != nil {
@@ -274,8 +320,8 @@ func TestHooksDistinguishForegroundWorkFromBackgroundEvents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.RawState != tc.want || (tc.want != state.StateReady && (got.CompletedAt != nil || got.SeenAfterComplete)) {
-				t.Fatalf("after %s: state=%s completed=%v seen=%v, want %s", tc.event, got.RawState, got.CompletedAt, got.SeenAfterComplete, tc.want)
+			if got.Status().RawState != tc.want || (tc.want != state.StateReady && (got.Status().CompletedAt != nil || got.Status().SeenAfterComplete)) {
+				t.Fatalf("after %s: state=%s completed=%v seen=%v, want %s", tc.event, got.Status().RawState, got.Status().CompletedAt, got.Status().SeenAfterComplete, tc.want)
 			}
 		})
 	}
@@ -297,14 +343,14 @@ func TestBlockingTransitionsClearCompletionMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			doneAt := time.Now().Add(-time.Minute)
-			if err := store.Save(state.Session{
-				ID:                "s1",
-				Agent:             tc.agent,
-				RawState:          state.StateReady,
-				CompletedAt:       &doneAt,
-				SeenAfterComplete: true,
-				LastReply:         "previous reply",
-			}); err != nil {
+			session := state.Session{
+				ID:    "s1",
+				Agent: tc.agent,
+			}
+			session.SetReady(doneAt)
+			session.SetLastReply("previous reply")
+			session.MarkSeen()
+			if err := store.Save(session); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := hooks.Handle(store, tc.agent, tc.event, "s1", strings.NewReader(tc.payload)); err != nil {
@@ -314,7 +360,7 @@ func TestBlockingTransitionsClearCompletionMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.RawState != tc.wantState || got.Reason != tc.wantReason || got.CompletedAt != nil || got.SeenAfterComplete || got.LastReply != "" {
+			if got.Status().RawState != tc.wantState || got.Status().Reason != tc.wantReason || got.Status().CompletedAt != nil || got.Status().SeenAfterComplete || got.Status().LastReply != "" {
 				t.Fatalf("after %s: got %+v, want state=%s reason=%q with cleared completion metadata", tc.event, got, tc.wantState, tc.wantReason)
 			}
 		})
@@ -330,7 +376,9 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Save(state.Session{ID: "s1", Agent: "claude", Title: "Ship PR #2", RawState: state.StateWorking}); err != nil {
+		session := state.Session{ID: "s1", Agent: "claude", Title: "Ship PR #2"}
+		session.SetWorking()
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 		payload := `{"last_assistant_message":"## Summary\n\n- Pushed ` + "`shell`" + ` in [PR #2](https://github.com/org/repo/pull/2).\n- **Tests** pass.\n` + "```sh\\ngo test ./...\\n```" + `"}`
@@ -342,8 +390,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "Pushed shell in PR #2. Tests pass."
-		if got.RawState != state.StateReady || got.Title != "Ship PR #2" || got.LastReply != want {
-			t.Fatalf("after Stop: state=%s title=%q reply=%q, want reply=%q", got.RawState, got.Title, got.LastReply, want)
+		if got.Status().RawState != state.StateReady || got.Title != "Ship PR #2" || got.Status().LastReply != want {
+			t.Fatalf("after Stop: state=%s title=%q reply=%q, want reply=%q", got.Status().RawState, got.Title, got.Status().LastReply, want)
 		}
 
 		// Starting a new turn clears the previous turn's reply summary.
@@ -351,8 +399,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ = store.Load("s1")
-		if got.RawState != state.StateWorking || got.LastReply != "" {
-			t.Fatalf("expected working turn to clear LastReply, got state=%s reply=%q", got.RawState, got.LastReply)
+		if got.Status().RawState != state.StateWorking || got.Status().LastReply != "" {
+			t.Fatalf("expected working turn to clear LastReply, got state=%s reply=%q", got.Status().RawState, got.Status().LastReply)
 		}
 	})
 
@@ -361,7 +409,9 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Save(state.Session{ID: "agy1", Agent: "agy", Title: "提交代码并提 PR", RawState: state.StateWorking}); err != nil {
+		session := state.Session{ID: "agy1", Agent: "agy", Title: "提交代码并提 PR"}
+		session.SetWorking()
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 		transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -382,8 +432,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		}
 		got, _ := store.Load("agy1")
 		want := "已完成提交并创建 PR #2"
-		if got.RawState != state.StateReady || got.LastReply != want {
-			t.Fatalf("after agy Stop: state=%s reply=%q, want %q", got.RawState, got.LastReply, want)
+		if got.Status().RawState != state.StateReady || got.Status().LastReply != want {
+			t.Fatalf("after agy Stop: state=%s reply=%q, want %q", got.Status().RawState, got.Status().LastReply, want)
 		}
 	})
 
@@ -392,7 +442,9 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Save(state.Session{ID: "s1", Agent: "claude", RawState: state.StateWorking}); err != nil {
+		session := state.Session{ID: "s1", Agent: "claude"}
+		session.SetWorking()
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 		exact40 := "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"
@@ -400,8 +452,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := store.Load("s1")
-		if got.LastReply != exact40 {
-			t.Fatalf("expected 40-rune reply kept intact, got %q", got.LastReply)
+		if got.Status().LastReply != exact40 {
+			t.Fatalf("expected 40-rune reply kept intact, got %q", got.Status().LastReply)
 		}
 
 		over40 := exact40 + "超出部分"
@@ -410,8 +462,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		}
 		got, _ = store.Load("s1")
 		want := exact40 + "..."
-		if got.LastReply != want {
-			t.Fatalf("expected >40-rune reply truncated to 40 runes + ellipsis, got %q, want %q", got.LastReply, want)
+		if got.Status().LastReply != want {
+			t.Fatalf("expected >40-rune reply truncated to 40 runes + ellipsis, got %q, want %q", got.Status().LastReply, want)
 		}
 	})
 
@@ -457,7 +509,9 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := store.Save(state.Session{ID: "s1", Agent: tc.agent, RawState: state.StateWorking}); err != nil {
+				session := state.Session{ID: "s1", Agent: tc.agent}
+				session.SetWorking()
+				if err := store.Save(session); err != nil {
 					t.Fatal(err)
 				}
 				transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -469,8 +523,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, _ := store.Load("s1")
-				if got.LastReply != "" {
-					t.Fatalf("expected empty LastReply when latest turn has no assistant text, got %q", got.LastReply)
+				if got.Status().LastReply != "" {
+					t.Fatalf("expected empty LastReply when latest turn has no assistant text, got %q", got.Status().LastReply)
 				}
 			})
 		}
@@ -481,7 +535,9 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.Save(state.Session{ID: "s1", Agent: "agy", RawState: state.StateWorking}); err != nil {
+		session := state.Session{ID: "s1", Agent: "agy"}
+		session.SetWorking()
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 		// Direct camelCase payload with ANSI sequences and control chars.
@@ -491,8 +547,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ := store.Load("s1")
-		if got.LastReply != "OK build passed" {
-			t.Fatalf("expected ANSI and control chars stripped, got %q", got.LastReply)
+		if got.Status().LastReply != "OK build passed" {
+			t.Fatalf("expected ANSI and control chars stripped, got %q", got.Status().LastReply)
 		}
 
 		// Formatting-only direct field falls back to a >256 KiB transcript's tail.
@@ -510,8 +566,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, _ = store.Load("s1")
-		if got.LastReply != "Tail reply after 300KB" {
-			t.Fatalf("expected fallback to large transcript tail, got %q", got.LastReply)
+		if got.Status().LastReply != "Tail reply after 300KB" {
+			t.Fatalf("expected fallback to large transcript tail, got %q", got.Status().LastReply)
 		}
 	})
 
@@ -556,7 +612,9 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := store.Save(state.Session{ID: "s1", Agent: tc.agent, RawState: state.StateWorking}); err != nil {
+				session := state.Session{ID: "s1", Agent: tc.agent}
+				session.SetWorking()
+				if err := store.Save(session); err != nil {
 					t.Fatal(err)
 				}
 				transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -568,8 +626,8 @@ func TestStopCapturesLastReplySummary(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, _ := store.Load("s1")
-				if got.LastReply != tc.want {
-					t.Fatalf("got LastReply=%q, want %q", got.LastReply, tc.want)
+				if got.Status().LastReply != tc.want {
+					t.Fatalf("got LastReply=%q, want %q", got.Status().LastReply, tc.want)
 				}
 			})
 		}
@@ -594,7 +652,9 @@ func TestCaptureAgentSessionIDAndCleanExit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "sess-" + tc.agent
-			if err := store.Save(state.Session{ID: id, Agent: tc.agent, RawState: state.StateIdle}); err != nil {
+			session := state.Session{ID: id, Agent: tc.agent}
+			session.SetIdle()
+			if err := store.Save(session); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := hooks.Handle(store, tc.agent, tc.event, id, strings.NewReader(tc.payload)); err != nil {
