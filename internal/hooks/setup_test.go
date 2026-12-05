@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/qixuan/atc/internal/hooks"
@@ -18,6 +18,7 @@ func TestSetupActivityHooksPreservesOtherCommands(t *testing.T) {
 		{"claude", ".claude/settings.json", "PreToolUse", ""},
 		{"claude", ".claude/settings.json", "PostToolUse", "AskUserQuestion"},
 		{"claude", ".claude/settings.json", "PostToolBatch", ""},
+		{"claude", ".claude/settings.json", "Notification", "permission_prompt|elicitation_dialog"},
 		{"claude", ".claude/settings.json", "PostToolUseFailure", ""},
 		{"codex", ".codex/hooks.json", "PreModelRequest", ""},
 		{"codex", ".codex/hooks.json", "PreCompact", "manual"},
@@ -133,36 +134,38 @@ func TestSetupAllIdempotentAndShellSafeAcrossAgents(t *testing.T) {
 		}
 	}
 
-	// 4. Verify Codex upgraded the legacy double-quoted entry in place instead of duplicating it.
-	codexRaw, err := os.ReadFile(codexPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var codexCfg struct {
-		Hooks map[string][]struct {
-			Hooks []struct{ Command string }
+	readStop := func(path string) (string, []string) {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := json.Unmarshal(codexRaw, &codexCfg); err != nil {
-		t.Fatal(err)
-	}
-	var stopCmds []string
-	for _, g := range codexCfg.Hooks["Stop"] {
-		for _, h := range g.Hooks {
-			stopCmds = append(stopCmds, h.Command)
+		var cfg struct {
+			Theme string
+			Hooks map[string][]struct{ Hooks []struct{ Command string } }
 		}
-	}
-	if len(stopCmds) != 1 {
-		t.Fatalf("expected legacy double-quoted codex Stop hook to be upgraded in place, got %v", stopCmds)
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		var cmds []string
+		for _, g := range cfg.Hooks["Stop"] {
+			for _, h := range g.Hooks {
+				cmds = append(cmds, h.Command)
+			}
+		}
+		return cfg.Theme, cmds
 	}
 
-	// 5. Verify Claude preserved theme and sibling hook.
-	claudeRaw, err := os.ReadFile(claudePath)
-	if err != nil {
-		t.Fatal(err)
+	// Codex upgrades the legacy entry in place; Claude keeps its theme and
+	// sibling hook. Neither JSON formatting nor command order matters.
+	_, codex := readStop(codexPath)
+	if len(codex) != 1 {
+		t.Fatalf("expected one upgraded Codex Stop command, got %v", codex)
 	}
-	if !strings.Contains(string(claudeRaw), `"theme": "dark"`) || !strings.Contains(string(claudeRaw), "local-notifier stop") {
-		t.Fatalf("claude config lost unrelated settings or sibling hook:\n%s", claudeRaw)
+	theme, claude := readStop(claudePath)
+	i := slices.Index(claude, "local-notifier stop")
+	if theme != "dark" || len(claude) != 2 || i < 0 {
+		t.Fatalf("Claude theme/Stop commands: %q, %v", theme, claude)
 	}
 
 	// 6. Verify AGY preserved sibling plugin and generated POSIX-shell-safe commands (no $1 expansion).
@@ -182,7 +185,7 @@ func TestSetupAllIdempotentAndShellSafeAcrossAgents(t *testing.T) {
 	firstHandler, _ := preInv[0].(map[string]any)
 	agyCmd, _ := firstHandler["command"].(string)
 
-	for _, cmdStr := range []string{stopCmds[0], agyCmd} {
+	for _, cmdStr := range []string{claude[1-i], codex[0], agyCmd} {
 		// Parse the exact command string under /bin/sh to verify no shell metacharacter or $1 expansion occurs.
 		check := exec.Command("/bin/sh", "-c", "set -- EXPANDED; set -- "+cmdStr+"; printf '%s' \"$1\"")
 		out, err := check.CombinedOutput()

@@ -82,7 +82,7 @@ func TestBoardUsesHookStatusWhenTerminalContainsOldErrors(t *testing.T) {
 	}
 	emit("agy", "PreInvocation", `{"lastUserInput":"resume"}`)
 	emit("codex", "UserPromptSubmit", `{"prompt":"try again"}`)
-	if s, err := store.Load("codex"); err != nil || s.RawState != state.StateWorking || s.Reason != "" {
+	if s, err := store.Load("codex"); err != nil || s.Status().RawState != state.StateWorking || s.Status().Reason != "" {
 		t.Fatalf("expected the Codex prompt hook to clear its old error, got %+v (%v)", s, err)
 	}
 	emit("codex", "Stop", `{}`)
@@ -108,8 +108,8 @@ func TestBoardUsesHookStatusWhenTerminalContainsOldErrors(t *testing.T) {
 	}
 	for agent, want := range map[string]string{"agy": state.StateWorking, "codex": state.StateIdle, "claude": state.StateErr} {
 		session, err := store.Load(agent)
-		if err != nil || session.EffectiveState() != want || (want != state.StateErr && session.Reason != "") {
-			t.Errorf("%s: want %s after reconciliation, got %s (%s), error %v", agent, want, session.RawState, session.Reason, err)
+		if err != nil || session.EffectiveState() != want || (want != state.StateErr && session.Status().Reason != "") {
+			t.Errorf("%s: want %s after reconciliation, got %s (%s), error %v", agent, want, session.Status().RawState, session.Status().Reason, err)
 		}
 	}
 }
@@ -164,7 +164,9 @@ func TestInspectingACompletionCannotUndoANewPrompt(t *testing.T) {
 	board := tui.New(config.Config{Sectors: []config.Sector{{Name: "alpha"}}}, "", store)
 	defer board.Close()
 	for range 16 {
-		if err := store.Save(state.Session{ID: "codex", Agent: "codex", Sector: "alpha", RawState: state.StateReady}); err != nil {
+		session := state.Session{ID: "codex", Agent: "codex", Sector: "alpha"}
+		session.SetReady(time.Now())
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 		reported := make(chan error, 1)
@@ -177,7 +179,7 @@ func TestInspectingACompletionCannotUndoANewPrompt(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := store.Load("codex")
-		if err != nil || s.RawState != state.StateWorking || s.SeenAfterComplete {
+		if err != nil || s.Status().RawState != state.StateWorking || s.Status().SeenAfterComplete {
 			t.Fatalf("inspection lost the prompt hook: %+v, %v", s, err)
 		}
 	}

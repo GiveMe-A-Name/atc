@@ -23,7 +23,9 @@ func TestAgyStopReportsWhetherWorkRemains(t *testing.T) {
 		{"failed", `{"terminationReason":"ERROR","error":"HTTP 429","fullyIdle":false}`, state.StateErr, "rate limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := store.Save(state.Session{ID: "session", Agent: "agy", RawState: state.StateErr, Reason: "rate limit"}); err != nil {
+			session := state.Session{ID: "session", Agent: "agy"}
+			session.SetErr("rate limit")
+			if err := store.Save(session); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := hooks.Handle(store, "agy", "Stop", "session", strings.NewReader(tc.payload)); err != nil {
@@ -33,8 +35,8 @@ func TestAgyStopReportsWhetherWorkRemains(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.RawState != tc.want || got.Reason != tc.reason || (got.CompletedAt != nil) != (tc.want == state.StateReady) {
-				t.Fatalf("after Stop: state=%s, reason=%q, completed=%v", got.RawState, got.Reason, got.CompletedAt)
+			if got.Status().RawState != tc.want || got.Status().Reason != tc.reason || (got.Status().CompletedAt != nil) != (tc.want == state.StateReady) {
+				t.Fatalf("after Stop: state=%s, reason=%q, completed=%v", got.Status().RawState, got.Status().Reason, got.Status().CompletedAt)
 			}
 		})
 	}

@@ -37,11 +37,12 @@ func newCloseTestModel(t *testing.T) (tui.Model, *state.Store, string) {
 	}
 	base := time.Now()
 	for i, id := range []string{"first", "second"} {
-		if err := store.Save(state.Session{
+		session := state.Session{
 			ID: id, Sector: "alpha", Agent: "codex", Title: "task-" + id,
-			RawState:  state.StateWorking,
 			CreatedAt: base.Add(time.Duration(i) * time.Second),
-		}); err != nil {
+		}
+		session.SetWorking()
+		if err := store.Save(session); err != nil {
 			t.Fatal(err)
 		}
 	}

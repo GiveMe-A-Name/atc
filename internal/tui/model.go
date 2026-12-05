@@ -635,11 +635,11 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		Sector:    sec.Name,
 		Agent:     agent,
 		Title:     "",
-		RawState:  state.StateIdle,
 		Cwd:       sec.Path,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+	sess.SetIdle()
 	if err := m.store.Save(sess); err != nil {
 		m.statusMsg = err.Error()
 		return m, nil
@@ -651,7 +651,7 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // An older view must not acknowledge a completion that arrived after it.
 func (m Model) acknowledgeCompletion(viewed state.Session) error {
-	if viewed.RawState != state.StateReady || viewed.SeenAfterComplete {
+	if viewed.EffectiveState() != state.StateReady {
 		return nil
 	}
 	_, err := m.store.Update(viewed.ID, func(s *state.Session) {
@@ -771,7 +771,7 @@ func (m *Model) markFocusedSeen() {
 	if !ok {
 		return
 	}
-	if s.RawState != state.StateReady || s.SeenAfterComplete {
+	if s.EffectiveState() != state.StateReady {
 		return
 	}
 	if err := m.acknowledgeCompletion(s); err != nil && !os.IsNotExist(err) {
@@ -959,7 +959,7 @@ func (m Model) renderTopBar(w int) string {
 }
 
 func (m Model) renderTask(s state.Session, width int, focused bool) string {
-	status := s.EffectiveState()
+	status := s.Status()
 	tints := idleTints
 	barChar := "│"
 	barColor := colIdleBar
@@ -967,7 +967,7 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	var metaColor lipgloss.TerminalColor = cardColor("#948A83", "251", "7")
 	subText := "– " + s.Agent
 
-	switch status {
+	switch s.EffectiveState() {
 	case state.StateWorking:
 		tints = workTints
 		barColor = colWorkBar
@@ -979,20 +979,20 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 		metaColor = cardColor(colReadyMeta, "157", "10")
 		tints = readyTints
 		subText = fmt.Sprintf("✓ %s · ready", s.Agent)
-		if s.LastReply != "" {
-			subText += " · " + s.LastReply
+		if status.LastReply != "" {
+			subText += " · " + status.LastReply
 		}
 	case state.StateAsk:
 		barColor = colAskBar
 		tints = askTints
 		subText = fmt.Sprintf("! %s · ask", s.Agent)
-		if s.Reason != "" && s.Reason != "confirm" {
-			subText += " · " + s.Reason
+		if status.Reason != "" && status.Reason != "confirm" {
+			subText += " · " + status.Reason
 		}
 	case state.StatePerm:
 		barColor = colPermBar
 		tints = permTints
-		reason := s.Reason
+		reason := status.Reason
 		if reason == "" {
 			reason = "permission"
 		}
@@ -1000,14 +1000,14 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	case state.StateErr:
 		barColor = colErrBar
 		tints = errTints
-		reason := s.Reason
+		reason := status.Reason
 		if reason == "" {
 			reason = "error"
 		}
 		subText = fmt.Sprintf("× %s · %s", s.Agent, reason)
 	default: // idle
-		if s.LastReply != "" {
-			subText += " · " + s.LastReply
+		if status.LastReply != "" {
+			subText += " · " + status.LastReply
 		}
 	}
 
@@ -1020,7 +1020,7 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 		// The brighter 256-color backgrounds need a light cursor as well as light text.
 		railColor = cardColor(barColor, "255", "15")
 		metaColor = railColor
-		if status == state.StateIdle {
+		if s.EffectiveState() == state.StateIdle {
 			railColor = cardColor(colFocusRunBar, "255", "15")
 			metaColor = cardColor(colFocusMeta, "255", "15")
 		}
@@ -1213,7 +1213,7 @@ func (m Model) renderBottomBar(innerW int) string {
 	hints := renderHint("←→/1-9", "workspace")
 	if s, ok := m.focusedSession(); ok {
 		hints += renderHint("↑↓", "agent") + renderHint("Enter", "attach")
-		if s.RawState == state.StateReady && !s.SeenAfterComplete {
+		if s.EffectiveState() == state.StateReady {
 			hints += renderHint("Space", "seen")
 		}
 		hints += renderHint("d", "close")

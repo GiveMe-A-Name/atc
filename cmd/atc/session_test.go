@@ -20,6 +20,56 @@ import (
 	"github.com/qixuan/atc/internal/state"
 )
 
+// Match the text a user sees, not the bytes that happen to surround it in a
+// particular terminal's color mode. Keep partial chunks until an expectation
+// matches so that a split control sequence is stripped as a whole.
+func terminalKeys(t *testing.T, ctx context.Context, tty *os.File) (expect func(string) string, key func(string)) {
+	chunks := make(chan string, 16)
+	go func() {
+		defer close(chunks)
+		var b [4096]byte
+		for {
+			n, err := tty.Read(b[:])
+			if n > 0 {
+				select {
+				case chunks <- string(b[:n]):
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var screen bytes.Buffer
+	expect = func(want string) string {
+		t.Helper()
+		for !strings.Contains(ansi.Strip(screen.String()), want) {
+			select {
+			case chunk, ok := <-chunks:
+				if !ok {
+					t.Fatalf("terminal closed waiting for %q: %s", want, ansi.Strip(screen.String()))
+				}
+				screen.WriteString(chunk)
+			case <-ctx.Done():
+				t.Fatalf("waiting for %q: %s", want, ansi.Strip(screen.String()))
+			}
+		}
+		got := ansi.Strip(screen.String())
+		screen.Reset()
+		return got
+	}
+	key = func(keys string) {
+		t.Helper()
+		if _, err := tty.WriteString(keys); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return expect, key
+}
+
 // Exercise the normal CLI and the terminal handoff, including input after
 // reattachment. A small interactive program stands in for the AI CLI.
 func TestZmxTerminalRoundTrip(t *testing.T) {
@@ -90,46 +140,8 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 		t.Fatal(err)
 	}
 	defer func() { tty.Close(); cancel(); cmd.Wait() }()
-	chunks := make(chan string, 16)
-	go func() {
-		defer close(chunks)
-		var b [4096]byte
-		for {
-			n, err := tty.Read(b[:])
-			if n > 0 {
-				select {
-				case chunks <- string(b[:n]):
-				case <-ctx.Done():
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	var screen bytes.Buffer
-	expect := func(want string) {
-		t.Helper()
-		for !strings.Contains(screen.String(), want) {
-			select {
-			case chunk, ok := <-chunks:
-				if !ok {
-					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
-				}
-				screen.WriteString(chunk)
-			case <-ctx.Done():
-				t.Fatalf("waiting for %q: %s", want, screen.String())
-			}
-		}
-		screen.Reset()
-	}
-	key := func(keys string) {
-		t.Helper()
-		if _, err := tty.WriteString(keys); err != nil {
-			t.Fatal(err)
-		}
-	}
+	expect, key := terminalKeys(t, ctx, tty)
+
 	expect("pty-workspace")
 	key("n")
 	expect("New agent")
@@ -268,49 +280,7 @@ done
 	}
 	defer func() { tty.Close(); cancel(); cmd.Wait() }()
 
-	chunks := make(chan string, 16)
-	go func() {
-		defer close(chunks)
-		var b [4096]byte
-		for {
-			n, err := tty.Read(b[:])
-			if n > 0 {
-				select {
-				case chunks <- string(b[:n]):
-				case <-ctx.Done():
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	var screen bytes.Buffer
-	expect := func(want string) string {
-		t.Helper()
-		for !strings.Contains(screen.String(), want) {
-			select {
-			case chunk, ok := <-chunks:
-				if !ok {
-					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
-				}
-				screen.WriteString(chunk)
-			case <-ctx.Done():
-				t.Fatalf("waiting for %q: %s", want, screen.String())
-			}
-		}
-		got := screen.String()
-		screen.Reset()
-		return got
-	}
-	key := func(keys string) {
-		t.Helper()
-		if _, err := tty.WriteString(keys); err != nil {
-			t.Fatal(err)
-		}
-	}
+	expect, key := terminalKeys(t, ctx, tty)
 
 	expect("shell-ws")
 	key("\x1f")
@@ -464,49 +434,7 @@ done
 	}
 	defer func() { tty.Close(); cancel(); cmd.Wait() }()
 
-	chunks := make(chan string, 16)
-	go func() {
-		defer close(chunks)
-		var b [4096]byte
-		for {
-			n, err := tty.Read(b[:])
-			if n > 0 {
-				select {
-				case chunks <- string(b[:n]):
-				case <-ctx.Done():
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	var screen bytes.Buffer
-	expect := func(want string) string {
-		t.Helper()
-		for !strings.Contains(screen.String(), want) {
-			select {
-			case chunk, ok := <-chunks:
-				if !ok {
-					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
-				}
-				screen.WriteString(chunk)
-			case <-ctx.Done():
-				t.Fatalf("waiting for %q: %s", want, screen.String())
-			}
-		}
-		got := screen.String()
-		screen.Reset()
-		return got
-	}
-	key := func(keys string) {
-		t.Helper()
-		if _, err := tty.WriteString(keys); err != nil {
-			t.Fatal(err)
-		}
-	}
+	expect, key := terminalKeys(t, ctx, tty)
 
 	expect("agent-ws")
 	key("n")
@@ -596,7 +524,7 @@ done
 	key("unfinished;")
 	expect("unfinished;")
 	key(mapKey)
-	opened := ansi.Strip(expect("Esc/Ctrl+; close"))
+	opened := expect("Esc/Ctrl+; close")
 	if !strings.Contains(opened, "▸[–]") {
 		t.Fatalf("expected focus on current session: %q", opened)
 	}
@@ -606,7 +534,7 @@ done
 	// From the second column, down preserves the column, then clamps to
 	// the only session in docs. Empty workspaces are selectable as well.
 	key("\x1b[B")
-	if row := ansi.Strip(expect("Second tool")); !strings.Contains(row, "▸ tools") || !strings.Contains(row, "[–]") {
+	if row := expect("Second tool"); !strings.Contains(row, "▸ tools") || !strings.Contains(row, "[–]") {
 		t.Fatalf("workspace selection lost position: %q", row)
 	}
 	key("\x1b[B")
@@ -623,9 +551,9 @@ done
 	key("\x1b[A")
 	expect("▸[–]")
 	key("\x1b[D")
-	inspected := ansi.Strip(expect("Concurrent requests share one refresh."))
+	inspected := expect("Concurrent requests share one refresh.")
 	if !strings.Contains(inspected, "Esc/Ctrl+; close") {
-		inspected += ansi.Strip(expect("Esc/Ctrl+; close"))
+		inspected += expect("Esc/Ctrl+; close")
 	}
 	for _, want := range []string{"▸ ✓", "[–]", "✻", "Fix token refresh race", "claude · ready", "Updated now", project} {
 		if !strings.Contains(inspected, want) {
@@ -635,11 +563,11 @@ done
 	// Stay on the same marker while it starts work and receives a new result.
 	emitHook("UserPromptSubmit", `{"prompt":"Fix token refresh race"}`)
 	spinner := regexp.MustCompile(`▸ [⠋⠙⠸⠴⠦⠇]`)
-	frame := spinner.FindString(ansi.Strip(expect("claude · working")))
+	frame := spinner.FindString(expect("claude · working"))
 	if frame == "" {
 		t.Fatal("expected a working marker on the selected session")
 	}
-	next := spinner.FindString(ansi.Strip(expect("claude · working")))
+	next := spinner.FindString(expect("claude · working"))
 	if next == "" || next == frame {
 		t.Fatalf("working marker did not animate: %q then %q", frame, next)
 	}
@@ -650,7 +578,7 @@ done
 	key("-draft\r")
 	expect("AGENT-ECHO:unfinished;-draft:")
 	sibling, err := store.Load(first)
-	if err != nil || sibling.SeenAfterComplete {
+	if err != nil || sibling.Status().SeenAfterComplete {
 		t.Fatalf("inspection changed unread state: %+v, %v", sibling, err)
 	}
 
@@ -660,12 +588,12 @@ done
 		t.Fatal(err)
 	}
 	key(mapKeyMOK)
-	narrow := ansi.Strip(expect("↑↓ ws"))
+	narrow := expect("↑↓ ws")
 	if !strings.Contains(narrow, "╭"+strings.Repeat("─", 23)+"╮") {
 		t.Fatalf("expected the map to fit 25 columns: %q", narrow)
 	}
 	key("\x1b[D")
-	narrowDetail := ansi.Strip(expect("Updated now"))
+	narrowDetail := expect("Updated now")
 	for _, want := range []string{"claude · ready", "Verified under", "agent ws"} {
 		if !strings.Contains(narrowDetail, want) {
 			t.Fatalf("narrow detail lost %q: %q", want, narrowDetail)
@@ -837,48 +765,8 @@ done
 		if err != nil {
 			t.Fatal(err)
 		}
-		chunks := make(chan string, 16)
-		go func() {
-			defer close(chunks)
-			var b [4096]byte
-			for {
-				n, err := tty.Read(b[:])
-				if n > 0 {
-					select {
-					case chunks <- string(b[:n]):
-					case <-ctx.Done():
-						return
-					}
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
-		var screen bytes.Buffer
-		expect := func(want string) string {
-			t.Helper()
-			for !strings.Contains(screen.String(), want) {
-				select {
-				case chunk, ok := <-chunks:
-					if !ok {
-						t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
-					}
-					screen.WriteString(chunk)
-				case <-ctx.Done():
-					t.Fatalf("waiting for %q: %s", want, screen.String())
-				}
-			}
-			got := screen.String()
-			screen.Reset()
-			return got
-		}
-		key := func(keys string) {
-			t.Helper()
-			if _, err := tty.WriteString(keys); err != nil {
-				t.Fatal(err)
-			}
-		}
+		expect, key := terminalKeys(t, ctx, tty)
+
 		stop := func() {
 			tty.Close()
 			_ = cmd.Wait()

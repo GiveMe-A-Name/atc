@@ -95,7 +95,8 @@ func TestOpenBoardsReceiveEveryAgentsCompletion(t *testing.T) {
 					select {
 					case output <- string(buf[:n]):
 					case <-stopped:
-						return
+						// Keep draining until exit, even after assertions stop
+						// reading. The board must be able to flush its final frame.
 					}
 				}
 				if err != nil {
@@ -104,11 +105,11 @@ func TestOpenBoardsReceiveEveryAgentsCompletion(t *testing.T) {
 			}
 		}()
 		stop := sync.OnceFunc(func() {
+			close(stopped)
 			_, _ = tty.WriteString("q")
 			if err := cmd.Wait(); err != nil && !t.Failed() {
 				t.Errorf("board exit: %v", err)
 			}
-			close(stopped)
 			_ = tty.Close()
 		})
 		t.Cleanup(stop)

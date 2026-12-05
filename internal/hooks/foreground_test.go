@@ -24,7 +24,9 @@ func newHookCard(t *testing.T, agent string) hookCard {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(state.Session{ID: "card", Agent: agent, RawState: state.StateIdle}); err != nil {
+	session := state.Session{ID: "card", Agent: agent}
+	session.SetIdle()
+	if err := store.Save(session); err != nil {
 		t.Fatal(err)
 	}
 	return hookCard{t, store, agent}
@@ -75,14 +77,14 @@ func TestCodexRecapAndNewConversation(t *testing.T) {
 	c.unchanged(initial, "Stop", `{"session_id":"recap"`)
 	first := transcript("first", "user")
 	s := c.send("UserPromptSubmit", prompt("first", first, turn1, "Run the project tests"))
-	if s.AgentSessionID != "first" || s.RawState != "working" {
+	if s.AgentSessionID != "first" || s.Status().RawState != "working" {
 		t.Fatalf("first conversation: %+v", s)
 	}
 	for _, event := range []string{"UserPromptSubmit", "PreModelRequest", "PermissionRequest", "Stop"} {
 		c.unchanged(s, event, `{"session_id":"recap","transcript_path":null,"last_assistant_message":"Summary","prompt":"Recap the turn"}`)
 	}
 	s = c.send("Stop", `{"session_id":"first","turn_id":"`+turn1+`","last_assistant_message":"All tests passed"}`)
-	if s.RawState != "ready" || s.LastReply != "All tests passed" {
+	if s.Status().RawState != "ready" || s.Status().LastReply != "All tests passed" {
 		t.Fatalf("result: %+v", s)
 	}
 	if _, err := c.store.Update("card", func(s *state.Session) { s.MarkSeen() }); err != nil {
@@ -98,7 +100,7 @@ func TestCodexRecapAndNewConversation(t *testing.T) {
 	second := transcript("second", "user")
 	c.unchanged(s, "SessionStart", fmt.Sprintf(`{"session_id":"second","transcript_path":%q}`, second))
 	s = c.send("UserPromptSubmit", prompt("second", second, turn2, "Prepare the release"))
-	if s.RawState != "working" || s.AgentSessionID != "second" || s.Title != "Prepare the release" || s.LastReply != "" || s.CompletedAt != nil {
+	if s.Status().RawState != "working" || s.AgentSessionID != "second" || s.Title != "Prepare the release" || s.Status().LastReply != "" || s.Status().CompletedAt != nil {
 		t.Fatalf("after /new: %+v", s)
 	}
 	for _, event := range []string{"PreModelRequest", "PermissionRequest", "Interrupt", "Stop"} {
@@ -121,7 +123,7 @@ func TestCodexExecCanOwnANewCard(t *testing.T) {
 		return fmt.Sprintf(`{"session_id":%q,"transcript_path":%q,"prompt":"Run tests"}`, id, path)
 	}
 	s := c.send("UserPromptSubmit", makePrompt("root"))
-	if s.RawState != "working" || s.AgentSessionID != "root" {
+	if s.Status().RawState != "working" || s.AgentSessionID != "root" {
 		t.Fatal(s)
 	}
 	c.unchanged(s, "UserPromptSubmit", makePrompt("nested"))
@@ -144,7 +146,7 @@ func TestCodexQuestionsApprovalsAndInterruptedTurn(t *testing.T) {
 		{"Stop", "two", `,"last_assistant_message":"New result"`, "ready"},
 	} {
 		s := c.send(step.event, fmt.Sprintf(`{"session_id":"root","turn_id":%q%s}`, step.turn, step.extra))
-		if s.RawState != step.want || (step.want == "ask" && s.Reason != "Which target?") || (s.CompletedAt != nil) != (step.want == "ready") {
+		if s.Status().RawState != step.want || (step.want == "ask" && s.Status().Reason != "Which target?") || (s.Status().CompletedAt != nil) != (step.want == "ready") {
 			t.Fatalf("after %s (%s): %+v", step.event, step.turn, s)
 		}
 	}
@@ -170,12 +172,12 @@ func TestCodexManualCompactionFollowsItsOwnTurn(t *testing.T) {
 	c.unchanged(s, "PreCompact", payload(compact, `,"trigger":"manual","agent_id":"child"`))
 
 	s = c.send("PreCompact", manual(compact))
-	if s.RawState != state.StateWorking || s.CompletedAt != nil || s.LastReply != "" || s.Title != "Run tests" {
+	if s.Status().RawState != state.StateWorking || s.Status().CompletedAt != nil || s.Status().LastReply != "" || s.Title != "Run tests" {
 		t.Fatalf("while compacting: %+v", s)
 	}
 	c.unchanged(s, "PostCompact", manual(prompt))
 	s = c.send("PostCompact", manual(compact))
-	if s.RawState != state.StateReady || s.CompletedAt == nil || s.LastReply != "" {
+	if s.Status().RawState != state.StateReady || s.Status().CompletedAt == nil || s.Status().LastReply != "" {
 		t.Fatalf("after compacting: %+v", s)
 	}
 	c.unchanged(s, "PostCompact", manual(compact))
@@ -183,7 +185,7 @@ func TestCodexManualCompactionFollowsItsOwnTurn(t *testing.T) {
 
 	c.send("PreCompact", manual(cancel))
 	s = c.send("Interrupt", payload(cancel, ""))
-	if s.RawState != state.StateIdle || s.CompletedAt != nil {
+	if s.Status().RawState != state.StateIdle || s.Status().CompletedAt != nil {
 		t.Fatalf("after cancelling: %+v", s)
 	}
 	c.unchanged(s, "PostCompact", manual(cancel))
@@ -193,7 +195,7 @@ func TestCodexManualCompactionFollowsItsOwnTurn(t *testing.T) {
 		c.unchanged(s, event, manual(cancel))
 	}
 	s = c.send("Stop", payload(next, `,"last_assistant_message":"Worked again"`))
-	if s.RawState != state.StateReady || s.LastReply != "Worked again" {
+	if s.Status().RawState != state.StateReady || s.Status().LastReply != "Worked again" {
 		t.Fatalf("after the next normal turn: %+v", s)
 	}
 }
@@ -205,10 +207,10 @@ func TestCodexManualCompactionCanStartAnUnboundCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := fmt.Sprintf(`{"session_id":"root","turn_id":"compact","trigger":"manual","transcript_path":%q}`, path)
-	if s := c.send("PreCompact", p); s.RawState != state.StateWorking {
+	if s := c.send("PreCompact", p); s.Status().RawState != state.StateWorking {
 		t.Fatalf("first command is a manual compaction: %+v", s)
 	}
-	if s := c.send("PostCompact", p); s.RawState != state.StateReady {
+	if s := c.send("PostCompact", p); s.Status().RawState != state.StateReady {
 		t.Fatalf("manual compaction did not complete: %+v", s)
 	}
 }
@@ -227,13 +229,13 @@ func TestClaudeAndAgyOnlyAcceptTheirForegroundConversation(t *testing.T) {
 				t.Fatal(s)
 			}
 			if agent == "agy" {
-				if s.RawState != "idle" {
+				if s.Status().RawState != "idle" {
 					t.Fatalf("SessionStart: %+v", s)
 				}
 				s = c.send("PreInvocation", payload("root"))
 				c.unchanged(s, "PreInvocation", payload("child"))
 			}
-			if s.RawState != "working" {
+			if s.Status().RawState != "working" {
 				t.Fatal(s)
 			}
 			c.unchanged(s, "Stop", payload("child"))
@@ -242,7 +244,7 @@ func TestClaudeAndAgyOnlyAcceptTheirForegroundConversation(t *testing.T) {
 			foreign.agent = "codex"
 			foreign.unchanged(s, "UserPromptSubmit", `{"session_id":"root","prompt":"Wrong provider"}`)
 			s = c.send("Stop", fmt.Sprintf(`{%q:"root","last_assistant_message":"Main result"}`, idField))
-			if s.RawState != "ready" || s.LastReply != "Main result" || s.AgentSessionID != "root" {
+			if s.Status().RawState != "ready" || s.Status().LastReply != "Main result" || s.AgentSessionID != "root" {
 				t.Fatal(s)
 			}
 		})
@@ -262,7 +264,7 @@ func TestClaudeRootPermissionRetryAndFailure(t *testing.T) {
 		{"StopFailure", `,"error":"rate_limit"`, "err"},
 	} {
 		s := c.send(step.event, `{"session_id":"root"`+step.extra+`}`)
-		if s.RawState != step.want || (step.want == "err" && s.Reason != "rate limit") {
+		if s.Status().RawState != step.want || (step.want == "err" && s.Status().Reason != "rate limit") {
 			t.Fatalf("%s: %+v", step.event, s)
 		}
 	}

@@ -125,7 +125,8 @@ func acceptCodexTurn(s *state.Session, event, turn string) bool {
 		}
 	}
 	if newTurn {
-		if s.CodexTurnID != "" && event != "userpromptsubmit" && event != "precompact" && !(event == "premodelrequest" && (s.RawState == state.StateReady || s.RawState == state.StateIdle)) {
+		raw := s.Status().RawState
+		if s.CodexTurnID != "" && event != "userpromptsubmit" && event != "precompact" && !(event == "premodelrequest" && (raw == state.StateReady || raw == state.StateIdle)) {
 			return false
 		}
 		s.CodexTurnID = turn

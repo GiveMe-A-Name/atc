@@ -4,7 +4,7 @@
     "deliver-task": {
       "source": "./skills/deliver-task",
       "sourceType": "local",
-      "computedHash": "9ed1f769a96a95cda6cb287f3909cce5900c7bc38a2ec931c25f72b661a0dad3"
+      "computedHash": "44cf2729acfaca4314957dd4aa4cdcd001eaa359032b7c87d841c38731ad3761"
     }
   }
 }
