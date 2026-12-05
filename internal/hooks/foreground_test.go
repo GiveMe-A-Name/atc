@@ -150,6 +150,69 @@ func TestCodexQuestionsApprovalsAndInterruptedTurn(t *testing.T) {
 	}
 }
 
+func TestCodexManualCompactionFollowsItsOwnTurn(t *testing.T) {
+	c := newHookCard(t, "codex")
+	const (
+		prompt  = "01a23fb0-0001-7000-8000-000000000001"
+		compact = "01a23fb0-0002-7000-8000-000000000001"
+		cancel  = "01a23fb0-0003-7000-8000-000000000001"
+		next    = "01a23fb0-0004-7000-8000-000000000001"
+	)
+	payload := func(turn, fields string) string {
+		return fmt.Sprintf(`{"session_id":"root","turn_id":%q%s}`, turn, fields)
+	}
+	manual := func(turn string) string { return payload(turn, `,"trigger":"manual"`) }
+	c.send("UserPromptSubmit", payload(prompt, `,"prompt":"Run tests"`))
+	s := c.send("Stop", payload(prompt, `,"last_assistant_message":"Tests passed"`))
+	c.unchanged(s, "PreModelRequest", payload(compact, `,"kind":"foreground_compaction"`))
+	c.unchanged(s, "PostCompact", manual(compact))
+	c.unchanged(s, "PreCompact", `{"session_id":"other","turn_id":"new","trigger":"manual"}`)
+	c.unchanged(s, "PreCompact", payload(compact, `,"trigger":"manual","agent_id":"child"`))
+
+	s = c.send("PreCompact", manual(compact))
+	if s.RawState != state.StateWorking || s.CompletedAt != nil || s.LastReply != "" || s.Title != "Run tests" {
+		t.Fatalf("while compacting: %+v", s)
+	}
+	c.unchanged(s, "PostCompact", manual(prompt))
+	s = c.send("PostCompact", manual(compact))
+	if s.RawState != state.StateReady || s.CompletedAt == nil || s.LastReply != "" {
+		t.Fatalf("after compacting: %+v", s)
+	}
+	c.unchanged(s, "PostCompact", manual(compact))
+	c.unchanged(s, "PreCompact", manual(compact))
+
+	c.send("PreCompact", manual(cancel))
+	s = c.send("Interrupt", payload(cancel, ""))
+	if s.RawState != state.StateIdle || s.CompletedAt != nil {
+		t.Fatalf("after cancelling: %+v", s)
+	}
+	c.unchanged(s, "PostCompact", manual(cancel))
+	s = c.send("UserPromptSubmit", payload(next, `,"prompt":"Run again"`))
+	for _, event := range []string{"PreCompact", "PostCompact"} {
+		c.unchanged(s, event, payload(next, `,"trigger":"auto"`))
+		c.unchanged(s, event, manual(cancel))
+	}
+	s = c.send("Stop", payload(next, `,"last_assistant_message":"Worked again"`))
+	if s.RawState != state.StateReady || s.LastReply != "Worked again" {
+		t.Fatalf("after the next normal turn: %+v", s)
+	}
+}
+
+func TestCodexManualCompactionCanStartAnUnboundCard(t *testing.T) {
+	c := newHookCard(t, "codex")
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"session_meta","payload":{"id":"root","source":"cli","thread_source":"user"}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := fmt.Sprintf(`{"session_id":"root","turn_id":"compact","trigger":"manual","transcript_path":%q}`, path)
+	if s := c.send("PreCompact", p); s.RawState != state.StateWorking {
+		t.Fatalf("first command is a manual compaction: %+v", s)
+	}
+	if s := c.send("PostCompact", p); s.RawState != state.StateReady {
+		t.Fatalf("manual compaction did not complete: %+v", s)
+	}
+}
+
 func TestClaudeAndAgyOnlyAcceptTheirForegroundConversation(t *testing.T) {
 	for _, agent := range []string{"claude", "agy"} {
 		t.Run(agent, func(t *testing.T) {

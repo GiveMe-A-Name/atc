@@ -183,6 +183,33 @@ func TestInspectingACompletionCannotUndoANewPrompt(t *testing.T) {
 	}
 }
 
+func TestBoardShowsCodexManualCompactionStatus(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(state.Session{ID: "session", Agent: "codex", Sector: "alpha", AgentSessionID: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	board := tui.New(config.Config{Sectors: []config.Sector{{Name: "alpha"}}}, "", store)
+	defer board.Close()
+	for _, step := range []struct{ event, payload, want string }{
+		{"PreCompact", `{"session_id":"root","turn_id":"one","trigger":"manual"}`, "⠋ codex"},
+		{"PostCompact", `{"session_id":"root","turn_id":"one","trigger":"manual"}`, "✓ codex · ready"},
+		{"PreCompact", `{"session_id":"root","turn_id":"two","trigger":"manual"}`, "⠋ codex"},
+		{"Interrupt", `{"session_id":"root","turn_id":"two"}`, "– codex"},
+	} {
+		if _, err := hooks.Handle(store, "codex", step.event, "session", strings.NewReader(step.payload)); err != nil {
+			t.Fatal(err)
+		}
+		model, _ := board.Update(tui.SessionsChangedMsg{})
+		board = model.(tui.Model)
+		if view := board.View(); !strings.Contains(view, step.want) {
+			t.Fatalf("after %s, expected %q:\n%s", step.event, step.want, view)
+		}
+	}
+}
+
 func TestBoardShowsCompletionsImmediatelyAndClearsThemOnResume(t *testing.T) {
 	for _, tc := range []struct {
 		agent, event, payload string
