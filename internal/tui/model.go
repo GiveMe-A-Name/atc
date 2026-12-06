@@ -476,7 +476,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				name:      s.Title,
 				detail:    fmt.Sprintf("%s · %s", s.Agent, s.ID),
 				message:   "The agent process will stop.\nIts session will be removed.",
-				action:    "End session",
+				action:    "Confirm",
 				onConfirm: func(m *Model) { m.closeSession(s.ID) },
 			}
 		}

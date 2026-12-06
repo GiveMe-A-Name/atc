@@ -73,7 +73,7 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	}
 	assertNoCloseCommand(t, logPath)
 	view := strings.Join(strings.Fields(ansi.Strip(m.View())), " ")
-	for _, want := range []string{"End session?", "task-first", "codex · first", "The agent process will stop.", "Its session will be removed.", "[ End session ] [ Cancel ]", "Esc/n"} {
+	for _, want := range []string{"End session?", "task-first", "codex · first", "The agent process will stop.", "Its session will be removed.", "[ Confirm ] [ Cancel ]", "Esc/n"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected %q in confirmation dialog:\n%s", want, view)
 		}
