@@ -46,6 +46,11 @@ type sessionMinimap struct {
 
 func (e *sessionExec) showMinimap() error {
 	m := sessionMinimap{board: e.board, current: e.sessionID, out: e.stdout}
+	// Acknowledge only the reply present on entry. Later hooks arrive while
+	// the agent's terminal is frozen and must stay unread, even on a switch.
+	if visited, err := m.board.store.Load(m.current); err == nil && visited.ID == m.current {
+		_ = m.board.acknowledgeCompletion(visited)
+	}
 	if err := m.board.reloadSessions(); err != nil {
 		if !errors.Is(err, state.ErrSnapshotBusy) {
 			return err
@@ -59,7 +64,6 @@ func (e *sessionExec) showMinimap() error {
 		m.board.setSessions(sessions)
 	}
 	m.board.focusByID(m.current)
-	visited, _ := m.board.focusedSession()
 	m.width, m.height = m.board.width, m.board.height
 	if f, ok := e.stdin.(term.File); ok {
 		if w, h, err := term.GetSize(f.Fd()); err == nil {
@@ -90,9 +94,6 @@ func (e *sessionExec) showMinimap() error {
 	}
 	if m.nextCmd != nil && m.paintErr == nil {
 		s, _ := m.board.focusedSession()
-		if visited.ID == m.current {
-			_ = e.board.acknowledgeCompletion(visited)
-		}
 		e.sessionID, e.sector, e.shellDir = s.ID, m.board.cfg.Sectors[m.board.workspaceIdx], s.Cwd
 		if e.shellDir == "" {
 			e.shellDir = e.sector.Path
