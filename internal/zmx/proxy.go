@@ -24,8 +24,8 @@ type AttachOutcome int
 const (
 	// AttachDetached indicates normal session exit or Ctrl+\ detach to the board.
 	AttachDetached AttachOutcome = iota
-	// AttachOpenShell indicates the user pressed Ctrl+/ to open a temporary shell.
-	AttachOpenShell
+	// AttachToggleShell indicates the user pressed Ctrl+/ to enter or leave a workspace shell.
+	AttachToggleShell
 	// AttachResume requests a repaint of the same persistent session after a minimap visit.
 	AttachResume
 )
@@ -45,7 +45,7 @@ const (
 // Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys) while forwarding
 // all other terminal I/O and window resizes transparently. When Ctrl+/ is
 // pressed, RunAttached sends Ctrl+\ to detach zmx cleanly and returns
-// AttachOpenShell. With showMap supplied, an extended Ctrl+; key freezes the
+// AttachToggleShell. With showMap supplied, an extended Ctrl+; key freezes the
 // screen and runs the minimap after detaching. AttachResume tells the caller to
 // reattach by ID.
 func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func() error) (AttachOutcome, error) {
@@ -371,7 +371,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		}
 
 		if buf[j] == ctrlSlashByte {
-			return forward, AttachOpenShell
+			return forward, AttachToggleShell
 		}
 
 		// buf[j] == escByte
@@ -411,7 +411,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 			switch {
 			case key == '/':
 				if event == termkey.Press {
-					return forward, AttachOpenShell
+					return forward, AttachToggleShell
 				}
 			case key == ';' && s.mapEnabled:
 				if event == termkey.Press {

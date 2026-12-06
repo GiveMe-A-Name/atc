@@ -33,12 +33,16 @@ func CheckInstalled() error {
 // (104 bytes on macOS). Keep the normal location discoverable and use a
 // short, private namespace for deep home or XDG paths.
 func socketDir() (string, error) {
+	return socketDirFor("atc-00000000")
+}
+
+func socketDirFor(sessionName string) (string, error) {
 	stateDir, err := filepath.Abs(config.StateDir())
 	if err != nil {
 		return "", err
 	}
 	dir := filepath.Join(stateDir, "sockets")
-	if len(filepath.Join(dir, "atc-00000000")) < 104 {
+	if len(filepath.Join(dir, sessionName)) < 104 {
 		return dir, nil
 	}
 	hash := sha256.Sum256([]byte(stateDir))

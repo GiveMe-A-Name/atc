@@ -185,8 +185,8 @@ func TestRunAttachedCtrlSlashTriggers(t *testing.T) {
 			outcome, got := runCaptureWithInput(t, func(w io.Writer) {
 				_, _ = io.WriteString(w, tc.prefix+tc.trigger)
 			})
-			if outcome != zmx.AttachOpenShell {
-				t.Fatalf("expected AttachOpenShell, got %v", outcome)
+			if outcome != zmx.AttachToggleShell {
+				t.Fatalf("expected AttachToggleShell, got %v", outcome)
 			}
 			if string(got) != tc.wantRecv {
 				t.Fatalf("forwarded bytes = %s, want %s", hex.EncodeToString(got), hex.EncodeToString([]byte(tc.wantRecv)))

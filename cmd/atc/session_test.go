@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -196,87 +198,93 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	key("q")
 }
 
-// Exercise opening a temporary full-screen workspace shell with Ctrl+/, running
-// commands in the workspace directory, exiting with a non-zero exit code, and
-// returning cleanly to the board with zero sessions created.
-func TestWorkspaceShellRoundTrip(t *testing.T) {
-	if _, err := exec.LookPath("zmx"); err != nil {
-		t.Skip("requires zmx")
-	}
-	root, err := os.MkdirTemp("/tmp", "atc-shell-")
-	if err != nil {
+// Use a real interactive shell. Each probe takes a new tag: neither local
+// terminal echo nor zmx's replay of a previous visit can answer it.
+func configureTestShell(t *testing.T, root string) {
+	t.Helper()
+	const profile = `PS1='test-sh> '
+unset saved
+probe() {
+  job=
+  jobs -p > "$ATC_TEST_JOBS"
+  if read -r job < "$ATC_TEST_JOBS"; then kill -0 "$job" || job=dead; fi
+  printf 'probe-%s|%s|%s|%s|%s|%s|%s|%s|done-%s\n' "$1" "$$" "$(pwd -P)" "$saved" "$job" "$ATC_SECTOR" "$ATC_SESSION_ID" "$ATC_AGENT" "$1"
+}
+`
+	path := filepath.Join(root, "profile")
+	if err := os.WriteFile(path, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(root) })
-
-	stateRoot := filepath.Join(root, "state")
-	t.Setenv("XDG_STATE_HOME", stateRoot)
-	t.Setenv("XDG_CONFIG_HOME", root)
-	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", path)
+	t.Setenv("BASH_ENV", "")
+	t.Setenv("HISTFILE", os.DevNull)
+	t.Setenv("INPUTRC", os.DevNull)
+	t.Setenv("ATC_TEST_JOBS", filepath.Join(root, "jobs"))
 	t.Setenv("ATC_SESSION_ID", "stale-session")
 	t.Setenv("ATC_AGENT", "stale-agent")
+}
 
-	conf := filepath.Join(root, "atc")
-	if err := os.Mkdir(conf, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	project := filepath.Join(root, "test workspace")
-	if err := os.Mkdir(project, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	realProject, err := filepath.EvalSymlinks(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fakeShell := filepath.Join(root, "fake-shell.sh")
-	const shellScript = `#!/bin/sh
-printf 'SHELL-READY:%s|%s|%s|%s\n' "$(pwd -P)" "$ATC_SECTOR" "$ATC_SESSION_ID" "$ATC_AGENT"
-while IFS= read -r line; do
-  case "$line" in
-    exit1)
-      printf 'SHELL-BYE\n'
-      exit 1
-      ;;
-    *)
-      printf 'SHELL-ECHO:%s\n' "$line"
-      ;;
-  esac
-done
-`
-	if err := os.WriteFile(fakeShell, []byte(shellScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SHELL", fakeShell)
+// The test owns the entire namespace below its short, freshly created XDG
+// state directory. Never invoke zmx cleanup against the developer's namespace.
+func cleanTestZmx(t *testing.T, stateRoot string) {
+	t.Helper()
+	dir := filepath.Join(stateRoot, "atc", "zmx-sessions", "sockets")
+	t.Setenv("ZMX_DIR", dir)
+	t.Setenv("ZMX_SESSION", "")
+	t.Setenv("ZMX_SESSION_PREFIX", "")
+	t.Cleanup(func() {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "zmx", "list", "--short").Output()
+		if err != nil {
+			t.Errorf("list test zmx sessions for cleanup: %v", err)
+			return
+		}
+		if names := strings.Fields(string(out)); len(names) > 0 {
+			if out, err := exec.CommandContext(ctx, "zmx", append([]string{"kill"}, names...)...).CombinedOutput(); err != nil {
+				t.Errorf("clean up test zmx sessions: %s (%v)", out, err)
+			}
+		}
+	})
+}
 
-	cfgBody := fmt.Sprintf("[[sectors]]\nname = %q\npath = %q\n", "shell-ws", project)
-	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(cfgBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
+type testBoard struct {
+	t      *testing.T
+	ctx    context.Context
+	cmd    *exec.Cmd
+	tty    *os.File
+	chunks chan string
+}
 
-	bin := filepath.Join(root, "bin", "atc")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, out)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-
+func startTestBoard(t *testing.T, ctx context.Context, bin string) *testBoard {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, bin)
 	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 35, Cols: 140})
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	defer func() { tty.Close(); cancel(); cmd.Wait() }()
-
-	chunks := make(chan string, 16)
+	p := &testBoard{t, ctx, cmd, tty, make(chan string, 16)}
+	t.Cleanup(func() {
+		cancel()
+		tty.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	})
 	go func() {
-		defer close(chunks)
+		defer close(p.chunks)
 		var b [4096]byte
 		for {
 			n, err := tty.Read(b[:])
 			if n > 0 {
 				select {
-				case chunks <- string(b[:n]):
+				case p.chunks <- string(b[:n]):
 				case <-ctx.Done():
 					return
 				}
@@ -286,85 +294,199 @@ done
 			}
 		}
 	}()
+	return p
+}
 
-	var screen bytes.Buffer
-	expect := func(want string) string {
-		t.Helper()
-		for !strings.Contains(screen.String(), want) {
-			select {
-			case chunk, ok := <-chunks:
-				if !ok {
-					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
-				}
-				screen.WriteString(chunk)
-			case <-ctx.Done():
-				t.Fatalf("waiting for %q: %s", want, screen.String())
+func (p *testBoard) expect(want string) string {
+	p.t.Helper()
+	var screen strings.Builder
+	for {
+		select {
+		case chunk, ok := <-p.chunks:
+			if !ok {
+				p.t.Fatalf("terminal closed waiting for %q: %s", want, ansi.Strip(screen.String()))
 			}
-		}
-		got := screen.String()
-		screen.Reset()
-		return got
-	}
-	key := func(keys string) {
-		t.Helper()
-		if _, err := tty.WriteString(keys); err != nil {
-			t.Fatal(err)
+			screen.WriteString(chunk)
+			// Adjacent visible characters may have different terminal styles.
+			if strings.Contains(ansi.Strip(screen.String()), want) {
+				return screen.String()
+			}
+		case <-p.ctx.Done():
+			p.t.Fatalf("waiting for %q: %s", want, ansi.Strip(screen.String()))
 		}
 	}
+}
 
-	expect("shell-ws")
-	key("\x1f")
-	banner := expect("SHELL-READY:" + realProject + "|shell-ws||")
-	if !strings.Contains(banner, "[atc: shell-ws] exit or Ctrl-D to return") {
-		t.Fatalf("expected faint return hint before shell prompt, got: %q", banner)
+func (p *testBoard) key(keys string) {
+	p.t.Helper()
+	if _, err := p.tty.WriteString(keys); err != nil {
+		p.t.Fatal(err)
 	}
+}
 
-	key("git status\r")
-	expect("SHELL-ECHO:git status")
-
-	// Exit with non-zero status; ATC should return silently with normal hints.
-	key("exit1\r")
-	after := expect("quit")
-	if strings.Contains(after, "exit status") {
-		t.Fatalf("unexpected non-zero exit error on return: %q", after)
+func (p *testBoard) quit() {
+	p.t.Helper()
+	p.key("q")
+	if err := p.cmd.Wait(); err != nil {
+		p.t.Fatalf("quitting ATC: %v", err)
 	}
-	if !strings.Contains(after, "0 agents") {
-		t.Fatalf("expected board header with 0 agents after return: %q", after)
-	}
+}
 
-	// Kitty and xterm Ctrl+/ both open the shell, including with lock keys active.
-	for _, shortcut := range []string{"\x1b[47;5u", "\x1b[27;197;47~"} {
-		key(shortcut)
-		expect("SHELL-READY:" + realProject + "|shell-ws||")
-		key("exit1\r")
-		expect("quit")
-	}
+type shellState struct{ pid, cwd, value, job string }
 
-	// Opening a temporary shell must not create tracked session records or zmx sockets.
-	records, err := filepath.Glob(filepath.Join(stateRoot, "atc", "zmx-sessions", "*.json"))
+func (p *testBoard) probe(tag, sector string) shellState {
+	p.t.Helper()
+	p.key("probe " + tag + "\r")
+	text := ansi.Strip(p.expect("done-" + tag))
+	_, response, _ := strings.Cut(text, "probe-"+tag+"|")
+	response, _, _ = strings.Cut(response, "|done-"+tag)
+	f := strings.Split(response, "|")
+	if len(f) != 7 || (sector != "" && f[4] != sector) || f[5] != "" || f[6] != "" {
+		p.t.Fatalf("bad shell response or leaked agent identity for %s: %q", tag, text)
+	}
+	if pid, err := strconv.Atoi(f[0]); err != nil || pid <= 1 {
+		p.t.Fatalf("invalid shell PID: %q", f[0])
+	}
+	return shellState{f[0], f[1], f[2], f[3]}
+}
+
+func TestWorkspaceShellRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("zmx"); err != nil {
+		t.Skip("requires zmx")
+	}
+	root, err := os.MkdirTemp("/tmp", "ws-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 0 {
-		t.Fatalf("expected zero tracked sessions, got %v", records)
+	t.Cleanup(func() { os.RemoveAll(root) })
+	stateRoot := filepath.Join(root, "state")
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("TERM", "xterm-256color")
+	cleanTestZmx(t, stateRoot)
+	configureTestShell(t, root)
+	root, err = filepath.EvalSymlinks(root) // compare with the shell's pwd -P
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(stateRoot, "atc", "zmx-sessions", "sockets")); !os.IsNotExist(err) {
-		t.Fatalf("expected no zmx socket directory created, got err=%v", err)
+	first := filepath.Join(root, "first", "test workspace")
+	second := filepath.Join(root, "second", "test workspace")
+	conf := filepath.Join(root, "atc")
+	for _, dir := range []string{conf, filepath.Join(first, "nested"), second} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
+	config := fmt.Sprintf("[[sectors]]\nname='first'\npath=%q\n[[sectors]]\nname='second'\npath=%q\n", first, second)
+	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin", "atc")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const legacy, kitty, xterm = "\x1f", "\x1b[47;5u", "\x1b[27;197;47~"
+	p := startTestBoard(t, ctx, bin)
+	p.expect("quit")
+	p.key(legacy)
+	if banner := p.expect("test-sh> "); !strings.Contains(banner, "[atc: first] Ctrl+/ to return") {
+		t.Fatalf("missing shell return hint: %q", banner)
+	}
+	initial := p.probe("initial", "first")
+	if initial.cwd != first || initial.value != "" || initial.job != "" {
+		t.Fatalf("unexpected new shell: %+v", initial)
+	}
+	p.key("cd nested; saved=kept; sleep 60 &\r")
+	kept := p.probe("prepared", "first")
+	if job, err := strconv.Atoi(kept.job); err != nil || job <= 1 || kept.pid != initial.pid || kept.cwd != filepath.Join(first, "nested") || kept.value != "kept" {
+		t.Fatalf("expected unexported variable, changed directory and live background job: %+v", kept)
+	}
+	p.key(kitty)
+	if board := p.expect("quit"); !strings.Contains(board, "0 agents") {
+		t.Fatalf("workspace shell appeared on board: %q", board)
+	}
+	p.key("2")
+	p.expect("▸ second")
+	p.key(xterm)
+	p.expect("test-sh> ")
+	other := p.probe("other", "second")
+	if other.pid == kept.pid || other.cwd != second || other.value != "" || other.job != "" {
+		t.Fatalf("second workspace shared first shell state: %+v", other)
+	}
+	p.key(legacy)
+	p.expect("quit")
+	p.key("1")
+	p.expect("▸ first")
+	p.key(kitty)
+	p.expect("test-sh> ")
+	if got := p.probe("again", "first"); got != kept {
+		t.Fatalf("after workspace switch: got %+v, want %+v", got, kept)
+	}
+	p.key("\x1c") // Native zmx detach must also leave the workspace shell alive.
+	p.expect("quit")
+	p.quit()
 
-	key("q")
+	if out, err := exec.CommandContext(ctx, bin, "ls").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "no active ATC sessions" {
+		t.Fatalf("atc ls with two detached workspace shells: %s (%v)", out, err)
+	}
+	if records, err := filepath.Glob(filepath.Join(stateRoot, "atc", "zmx-sessions", "*.json")); err != nil || len(records) != 0 {
+		t.Fatalf("workspace shells left agent records: %v (%v)", records, err)
+	}
+	// The display name changes while ATC is stopped; the root stays the same.
+	renamed := strings.Replace(config, "name='first'", "name='renamed'", 1)
+	if err := os.WriteFile(filepath.Join(conf, "config.toml"), []byte(renamed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = startTestBoard(t, ctx, bin)
+	p.expect("renamed")
+	// Even a new board (empty name cache) must not strand the live shell.
+	p.key("D")
+	p.expect("exit the workspace shell")
+	if out, err := exec.CommandContext(ctx, bin, "rm", "renamed").CombinedOutput(); err == nil || !strings.Contains(string(out), "exit the workspace shell") {
+		t.Fatalf("removing a workspace with a detached shell: %s (%v)", out, err)
+	}
+	p.key(legacy)
+	p.expect("test-sh> ")
+	if got := p.probe("restarted", ""); got != kept {
+		t.Fatalf("after restarting ATC: got %+v, want %+v", got, kept)
+	}
+	// Reap the job so the shell has no warning about running jobs on exit.
+	p.key("kill %1; wait; exit 7\r")
+	if board := p.expect("quit"); strings.Contains(board, "exit status") {
+		t.Fatalf("non-zero shell exit treated as a board error: %q", board)
+	}
+	p.key(legacy)
+	p.expect("test-sh> ")
+	fresh := p.probe("after-exit", "renamed")
+	if fresh.pid == kept.pid || fresh.cwd != first || fresh.value != "" || fresh.job != "" {
+		t.Fatalf("exit did not give a fresh shell: %+v", fresh)
+	}
+	p.key("\x04") // Actual terminal EOF on an empty shell command line.
+	p.expect("quit")
+	p.key(legacy)
+	p.expect("test-sh> ")
+	afterEOF := p.probe("after-eof", "renamed")
+	if afterEOF.pid == fresh.pid || afterEOF.cwd != first || afterEOF.value != "" || afterEOF.job != "" {
+		t.Fatalf("EOF did not give a fresh shell: %+v", afterEOF)
+	}
+	p.key("exit\r")
+	p.expect("quit")
+	p.quit()
+	if out, err := exec.CommandContext(ctx, bin, "rm", "renamed").CombinedOutput(); err != nil {
+		t.Fatalf("removing the workspace after shell exit: %s (%v)", out, err)
+	}
 }
 
-// Exercise opening a temporary shell from inside a live agent session using
-// both legacy Ctrl+/ (0x1f) and Kitty CSI u (\x1b[47;5u), returning directly
-// to the same agent session on exit, and falling back cleanly to the board if
-// the agent exits while the temporary shell is open. Also verify Ctrl+; inspection,
-// live hook updates, and draft recovery in the presence of a completed sibling.
+// Board and attached-agent shortcuts share a workspace shell but return to
+// different origins. Also verify Ctrl+; inspection, live hook updates, and
+// draft recovery in the presence of a completed sibling.
 func TestAgentSessionShortcutRoundTrips(t *testing.T) {
 	if _, err := exec.LookPath("zmx"); err != nil {
 		t.Skip("requires zmx")
 	}
-	root, err := os.MkdirTemp("/tmp", "atc-agent-shell-")
+	root, err := os.MkdirTemp("/tmp", "as-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +512,7 @@ func TestAgentSessionShortcutRoundTrips(t *testing.T) {
 
 	const agent = `#!/bin/sh
 echo "$$" > agent.pid
-printf %s "$ZMX_DIR" > socket-dir
+printf %s "$ZMX_SESSION" > agent.zmx
 printf 'AGENT-UP:%s\n' "$$"
 while IFS= read -r line; do
   if [ "$line" = "bye" ]; then
@@ -403,31 +525,8 @@ done
 		t.Fatal(err)
 	}
 
-	fakeShell := filepath.Join(root, "fake-shell.sh")
-	const shellScript = `#!/bin/sh
-if [ "$1" = "-c" ]; then
-  shift
-  exec /bin/sh -c "$@"
-fi
-printf 'TEMP-SHELL:%s|%s|%s|%s\n' "$(pwd -P)" "$ATC_SECTOR" "$ATC_SESSION_ID" "$ATC_AGENT"
-while IFS= read -r line; do
-  case "$line" in
-    exit0)
-      exit 0
-      ;;
-    exit1)
-      exit 1
-      ;;
-    *)
-      printf 'SHELL-GOT:%s\n' "$line"
-      ;;
-  esac
-done
-`
-	if err := os.WriteFile(fakeShell, []byte(shellScript), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SHELL", fakeShell)
+	configureTestShell(t, root)
+	cleanTestZmx(t, stateRoot)
 
 	cfgBody := fmt.Sprintf("[agents]\nclaude = './agent'\n[[sectors]]\nname = %q\npath = %q\n", "agent-ws", project)
 	for _, sector := range []string{"tools", "docs", "empty"} {
@@ -442,73 +541,21 @@ done
 		t.Fatalf("build: %v: %s", err, out)
 	}
 
-	socketDir := filepath.Join(stateRoot, "atc", "zmx-sessions", "sockets")
-	defer func() {
-		if _, err := os.Lstat(socketDir); os.IsNotExist(err) {
-			return
-		}
-		cleanupCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
-		defer done()
-		kill := exec.CommandContext(cleanupCtx, "zmx", "kill", "atc-*")
-		kill.Env = append(os.Environ(), "ZMX_DIR="+socketDir, "ZMX_SESSION_PREFIX=")
-		_ = kill.Run()
-	}()
-
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	p := startTestBoard(t, ctx, bin)
+	expect, key, tty := p.expect, p.key, p.tty
 
-	cmd := exec.CommandContext(ctx, bin)
-	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 35, Cols: 140})
-	if err != nil {
-		t.Fatal(err)
+	expect("quit")
+	key("\x1f")
+	expect("test-sh> ")
+	key("saved=from-board\r")
+	fromBoard := p.probe("board-origin", "agent-ws")
+	if fromBoard.cwd != realProject || fromBoard.value != "from-board" {
+		t.Fatalf("unexpected board shell: %+v", fromBoard)
 	}
-	defer func() { tty.Close(); cancel(); cmd.Wait() }()
-
-	chunks := make(chan string, 16)
-	go func() {
-		defer close(chunks)
-		var b [4096]byte
-		for {
-			n, err := tty.Read(b[:])
-			if n > 0 {
-				select {
-				case chunks <- string(b[:n]):
-				case <-ctx.Done():
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	var screen bytes.Buffer
-	expect := func(want string) string {
-		t.Helper()
-		for !strings.Contains(screen.String(), want) {
-			select {
-			case chunk, ok := <-chunks:
-				if !ok {
-					t.Fatalf("terminal closed waiting for %q: %s", want, screen.String())
-				}
-				screen.WriteString(chunk)
-			case <-ctx.Done():
-				t.Fatalf("waiting for %q: %s", want, screen.String())
-			}
-		}
-		got := screen.String()
-		screen.Reset()
-		return got
-	}
-	key := func(keys string) {
-		t.Helper()
-		if _, err := tty.WriteString(keys); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	expect("agent-ws")
+	key("\x1f")
+	expect("quit")
 	key("n")
 	expect("New agent")
 	key("1")
@@ -520,37 +567,42 @@ done
 	}
 	agentPID := strings.TrimSpace(string(pidBytes))
 
-	// 1. Legacy Ctrl+/ (0x1f) inside the agent opens the temporary shell.
+	// A draft stays in the agent, not the workspace shell. Ctrl+/ in
+	// the shell must return to this exact agent without submitting it.
+	key("agent-draft")
+	expect("agent-draft")
 	key("\x1f")
-	banner := expect("TEMP-SHELL:" + realProject + "|agent-ws||")
-	if !strings.Contains(banner, "[atc: agent-ws] exit or Ctrl-D to return") {
-		t.Fatalf("expected return hint banner, got: %q", banner)
+	expect("test-sh> ")
+	if got := p.probe("inside-agent", "agent-ws"); got != fromBoard {
+		t.Fatalf("agent did not open the board shell: got %+v, want %+v", got, fromBoard)
 	}
-	key("hello-shell\r")
-	expect("SHELL-GOT:hello-shell")
-
-	// Exiting the shell with non-zero status must re-attach straight to the same agent.
-	key("exit1\r")
-	expect("AGENT-UP:" + agentPID)
-	key("after-legacy\r")
-	expect("AGENT-ECHO:after-legacy:" + agentPID)
-
-	// 2. Kitty CSI u Ctrl+/ (\x1b[47;5u) inside the agent opens the temporary shell too.
 	key("\x1b[47;5u")
-	expect("TEMP-SHELL:" + realProject + "|agent-ws||")
-	key("exit0\r")
-	expect("AGENT-UP:" + agentPID)
-	key("after-csiu\r")
-	expect("AGENT-ECHO:after-csiu:" + agentPID)
+	expect("agent-draft")
+	key("-after-toggle\r")
+	expect("AGENT-ECHO:agent-draft-after-toggle:" + agentPID)
 
-	// 3. xterm modifyOtherKeys Ctrl+/ (\x1b[27;5;47~) split across two writes also triggers.
+	key("\x1b[47;5u")
+	expect("test-sh> ")
+	if got := p.probe("agent-again", "agent-ws"); got != fromBoard {
+		t.Fatalf("agent toggle restarted shell: got %+v, want %+v", got, fromBoard)
+	}
+	key("exit 1\r")
+	expect("AGENT-UP:" + agentPID)
+	key("after-exit\r")
+	expect("AGENT-ECHO:after-exit:" + agentPID)
+
+	// Split xterm modifyOtherKeys sequence also opens a fresh shell after exit.
 	key("\x1b")
 	key("[27;5;47~")
-	expect("TEMP-SHELL:" + realProject + "|agent-ws||")
-	key("exit0\r")
+	expect("test-sh> ")
+	fresh := p.probe("fresh-in-agent", "agent-ws")
+	if fresh.pid == fromBoard.pid || fresh.value != "" || fresh.cwd != realProject {
+		t.Fatalf("agent retained terminated shell: %+v", fresh)
+	}
+	key("\x04")
 	expect("AGENT-UP:" + agentPID)
-	key("after-mok\r")
-	expect("AGENT-ECHO:after-mok:" + agentPID)
+	key("after-eof\r")
+	expect("AGENT-ECHO:after-eof:" + agentPID)
 
 	// Inspect a completed sibling while editing a draft in the second session.
 	records := filepath.Join(stateRoot, "atc", "zmx-sessions")
@@ -720,26 +772,29 @@ done
 	key("-draft\r")
 	expect("AGENT-ECHO:kept-draft:" + secondPID)
 
-	// 4. If the agent session ends while the temporary shell is open, exiting
-	// the shell returns cleanly to the board without an error banner.
+	// If the originating agent exits while in the shell, Ctrl+/ must go
+	// back to the board rather than opening an unrelated agent session.
 	key("\x1f")
-	expect("TEMP-SHELL:" + realProject + "|agent-ws||")
-	killCmd := exec.CommandContext(ctx, "zmx", "kill", "atc-*")
-	killCmd.Env = append(os.Environ(), "ZMX_DIR="+socketDir, "ZMX_SESSION_PREFIX=")
-	if out, err := killCmd.CombinedOutput(); err != nil {
-		t.Fatalf("zmx kill: %v: %s", err, out)
+	expect("test-sh> ")
+	p.probe("last-agent", "agent-ws")
+	name, err := os.ReadFile(filepath.Join(project, "agent.zmx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, "zmx", "send", string(name), "bye\r").CombinedOutput(); err != nil {
+		t.Fatalf("exit test agent: %v: %s", err, out)
 	}
 	for {
-		matches, _ := filepath.Glob(filepath.Join(socketDir, "atc-*"))
-		if len(matches) == 0 {
-			break
+		out, err := exec.CommandContext(ctx, "zmx", "list", "--short").Output()
+		if err != nil {
+			t.Fatalf("waiting for test agent to exit: %v", err)
 		}
-		if ctx.Err() != nil {
-			t.Fatal("agent zmx socket did not close after zmx kill")
+		if !slices.Contains(strings.Fields(string(out)), string(name)) {
+			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	key("exit0\r")
+	key("\x1f")
 	after := expect("quit")
 	if !strings.Contains(after, "Ctrl+/") || !strings.Contains(after, "shell") {
 		t.Fatalf("expected normal Ctrl+/ shell hint on return to board, got: %q", after)
@@ -748,7 +803,7 @@ done
 		t.Fatalf("expected clean return to board when agent exited during shell, got: %q", after)
 	}
 
-	key("q")
+	p.quit()
 }
 
 // Exercise reboot survival and lazy resume end-to-end with real zmx sessions:
