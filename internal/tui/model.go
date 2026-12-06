@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -122,6 +121,7 @@ type Model struct {
 
 	sessions []state.Session
 	bySector map[string][]state.Session
+	shells   zmx.WorkspaceShells
 
 	// Cursor & viewport state (spatial stability)
 	workspaceIdx int
@@ -156,6 +156,7 @@ func New(cfg config.Config, cfgPath string, store *state.Store) Model {
 		cfgPath:   cfgPath,
 		store:     store,
 		bySector:  make(map[string][]state.Session),
+		shells:    make(zmx.WorkspaceShells),
 		lastAgent: cfg.DefaultAgent,
 		updates:   &sessionUpdates{},
 	}
@@ -366,10 +367,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ShellDoneMsg:
 		if msg.Err != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(msg.Err, &exitErr) {
-				m.statusMsg = msg.Err.Error()
-			}
+			m.statusMsg = msg.Err.Error()
 		}
 		m.reloadSessions()
 		return m, nil
@@ -493,7 +491,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = err.Error()
 			return m, nil
 		}
-		return m.attach(s.ID, sec.Name, shellDir, cmd)
+		return m.attach(s.ID, sec, shellDir, cmd)
 	}
 	return m, nil
 }
@@ -546,6 +544,10 @@ func (m *Model) closeSession(id string) {
 func (m *Model) canRemoveSector(sec config.Sector) bool {
 	if len(m.bySector[sec.Name]) > 0 {
 		m.statusMsg = fmt.Sprintf("close active agents in %s first", sec.Name)
+		return false
+	}
+	if err := m.shells.CheckClosed(sec.Path); err != nil {
+		m.statusMsg = err.Error()
 		return false
 	}
 	return true
@@ -646,7 +648,7 @@ func (m Model) handleSpawnKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.reloadSessions()
 	m.focusByID(id)
-	return m.attach(id, sec.Name, sec.Path, cmd)
+	return m.attach(id, sec, sec.Path, cmd)
 }
 
 // An older view must not acknowledge a completion that arrived after it.
@@ -663,20 +665,13 @@ func (m Model) acknowledgeCompletion(viewed state.Session) error {
 }
 
 type sessionExec struct {
-	board      Model
-	sessionID  string
-	sectorName string
-	shellDir   string
-	nextCmd    *exec.Cmd
-
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	attachIO
+	board     Model
+	sessionID string
+	sector    config.Sector
+	shellDir  string
+	nextCmd   *exec.Cmd
 }
-
-func (e *sessionExec) SetStdin(r io.Reader)  { e.stdin = r }
-func (e *sessionExec) SetStdout(w io.Writer) { e.stdout = w }
-func (e *sessionExec) SetStderr(w io.Writer) { e.stderr = w }
 
 func (e *sessionExec) Run() error {
 	for {
@@ -689,19 +684,14 @@ func (e *sessionExec) Run() error {
 		if outcome == zmx.AttachDetached {
 			return nil
 		}
-		if outcome == zmx.AttachOpenShell {
-			shellCmd, err := buildShellCmd(e.sectorName, e.shellDir)
+		if outcome == zmx.AttachToggleShell {
+			shell, err := e.board.workspaceShell(e.sector, e.shellDir)
 			if err != nil {
 				return err
 			}
-			shellCmd.Stdin = e.stdin
-			shellCmd.Stdout = e.stdout
-			shellCmd.Stderr = e.stderr
-			if err := shellCmd.Run(); err != nil {
-				var exitErr *exec.ExitError
-				if !errors.As(err, &exitErr) {
-					return err
-				}
+			shell.attachIO = e.attachIO
+			if err := shell.Run(); err != nil {
+				return err
 			}
 		}
 		// A switch from the minimap already prepared the next attach command.
@@ -753,13 +743,13 @@ func (m Model) attachOrResumeCmd(s state.Session, sec config.Sector) (*exec.Cmd,
 	return cmd, shellDir, nil
 }
 
-func (m Model) attach(id, sectorName, shellDir string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
+func (m Model) attach(id string, sector config.Sector, shellDir string, cmd *exec.Cmd) (tea.Model, tea.Cmd) {
 	session := &sessionExec{
-		board:      m,
-		sessionID:  id,
-		sectorName: sectorName,
-		shellDir:   shellDir,
-		nextCmd:    cmd,
+		board:     m,
+		sessionID: id,
+		sector:    sector,
+		shellDir:  shellDir,
+		nextCmd:   cmd,
 	}
 	return m, tea.Exec(session, func(err error) tea.Msg {
 		return AttachDoneMsg{SessionID: session.sessionID, Err: err}
@@ -780,46 +770,18 @@ func (m *Model) markFocusedSeen() {
 	m.reloadSessions()
 }
 
-func buildShellCmd(sectorName, dir string) (*exec.Cmd, error) {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return nil, fmt.Errorf("workspace not found: %s", dir)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("not a directory: %s", dir)
-	}
-	shell := strings.TrimSpace(os.Getenv("SHELL"))
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	shellPath, err := exec.LookPath(shell)
-	if err != nil {
-		return nil, fmt.Errorf("shell not found: %s", shell)
-	}
-	const wrapper = `printf '\033[2m[atc: %s] exit or Ctrl-D to return\033[0m\n' "$2"
-exec "$1"`
-	cmd := exec.Command("/bin/sh", "-c", wrapper, "atc", shellPath, sectorName)
-	cmd.Dir = dir
-	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return key == "ATC_SECTOR" || key == "ATC_SESSION_ID" || key == "ATC_AGENT"
-	})
-	cmd.Env = append(env, "ATC_SECTOR="+sectorName)
-	return cmd, nil
-}
-
 func (m Model) openShell() (tea.Model, tea.Cmd) {
 	if len(m.cfg.Sectors) == 0 {
 		m.statusMsg = "no sectors — press N to add one"
 		return m, nil
 	}
 	sec := m.cfg.Sectors[m.workspaceIdx]
-	cmd, err := buildShellCmd(sec.Name, sec.Path)
+	cmd, err := m.workspaceShell(sec, sec.Path)
 	if err != nil {
 		m.statusMsg = err.Error()
 		return m, nil
 	}
-	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+	return m, tea.Exec(cmd, func(err error) tea.Msg {
 		return ShellDoneMsg{Err: err}
 	})
 }

@@ -3,7 +3,6 @@ package tui_test
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -193,7 +192,7 @@ func TestOpenShellWithAndWithoutCardsCreatesNoSession(t *testing.T) {
 	}
 }
 
-func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
+func TestShellDoneRefreshesAndPreservesFocus(t *testing.T) {
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -228,11 +227,8 @@ func TestShellDoneRefreshesPreservesFocusAndIgnoresExitError(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	exitErr := exec.Command("/bin/sh", "-c", "exit 1").Run()
-	if exitErr == nil {
-		t.Fatal("expected non-zero exit error")
-	}
-	um, _ = m.Update(tui.ShellDoneMsg{Err: exitErr})
+	// A normal zmx disconnect has no client error, regardless of shell status.
+	um, _ = m.Update(tui.ShellDoneMsg{})
 	m = um.(tui.Model)
 
 	view := m.View()

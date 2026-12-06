@@ -276,15 +276,25 @@ func runRemoveSector(args []string) error {
 	if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
 		return fmt.Errorf("usage: atc rm <sector-name>")
 	}
-	_, cfgPath, err := config.EnsureAndLoad()
+	cfg, cfgPath, err := config.EnsureAndLoad()
 	if err != nil {
 		return err
 	}
-	if _, err := config.RemoveSector(cfgPath, args[0]); err != nil {
-		return err
+	for _, sec := range cfg.Sectors {
+		if sec.Name != args[0] {
+			continue
+		}
+		var shells zmx.WorkspaceShells
+		if err := shells.CheckClosed(sec.Path); err != nil {
+			return err
+		}
+		if _, err := config.RemoveRegisteredSector(cfgPath, sec); err != nil {
+			return err
+		}
+		fmt.Printf("removed sector %q\n", sec.Name)
+		return nil
 	}
-	fmt.Printf("removed sector %q\n", args[0])
-	return nil
+	return fmt.Errorf("sector %q not found", args[0])
 }
 
 func runProxy(args []string) error {
@@ -438,8 +448,9 @@ TUI Keybindings:
              Enter attach · Space mark ready as seen
   Actions    n new agent (1-3 choose, 4/Esc cancel) · d close agent (y confirm, n/Esc cancel)
              N find a workspace folder or enter its path · D remove empty workspace (y confirm, n/Esc cancel)
-             Ctrl+/ temp $SHELL · q quit
-  Session    Ctrl+\ detach to board · Ctrl+/ temp $SHELL (exit or Ctrl-D returns)
+             Ctrl+/ workspace shell · q quit
+  Shell      Ctrl+/ return without closing · exit or Ctrl-D to close
+  Session    Ctrl+\ detach to board · Ctrl+/ workspace shell
              Ctrl+; live map (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+; close)
              Ctrl+; requires extended terminal key reporting
 

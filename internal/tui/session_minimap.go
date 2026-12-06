@@ -93,9 +93,9 @@ func (e *sessionExec) showMinimap() error {
 		if visited.ID == m.current {
 			_ = e.board.acknowledgeCompletion(visited)
 		}
-		e.sessionID, e.sectorName, e.shellDir = s.ID, s.Sector, s.Cwd
+		e.sessionID, e.sector, e.shellDir = s.ID, m.board.cfg.Sectors[m.board.workspaceIdx], s.Cwd
 		if e.shellDir == "" {
-			e.shellDir = m.board.cfg.Sectors[m.board.workspaceIdx].Path
+			e.shellDir = e.sector.Path
 		}
 		e.nextCmd = m.nextCmd
 	}
