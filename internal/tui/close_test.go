@@ -61,7 +61,7 @@ func assertNoCloseCommand(t *testing.T, logPath string) {
 func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	m, store, logPath := newCloseTestModel(t)
 	m, _ = boardKey(m, "x")
-	if strings.Contains(m.View(), "Close agent?") {
+	if strings.Contains(m.View(), "End session?") {
 		t.Fatal("old x binding opened the close dialog")
 	}
 	m, cmd := boardKey(m, "d")
@@ -73,7 +73,7 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	}
 	assertNoCloseCommand(t, logPath)
 	view := strings.Join(strings.Fields(ansi.Strip(m.View())), " ")
-	for _, want := range []string{"Close agent?", "task-first", "codex · first", "The agent process will stop.", "[ Close ] [ Cancel ]", "Esc/n"} {
+	for _, want := range []string{"End session?", "task-first", "codex · first", "The agent process will stop.", "Its session will be removed.", "[ End session ] [ Cancel ]", "Esc/n"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected %q in confirmation dialog:\n%s", want, view)
 		}
@@ -82,12 +82,12 @@ func TestCloseAgentRequiresConfirmation(t *testing.T) {
 	for _, key := range []string{"d", "j"} {
 		m, _ = boardKey(m, key)
 		v := m.View()
-		if !strings.Contains(v, "Close agent?") || !strings.Contains(v, "codex · first") {
+		if !strings.Contains(v, "End session?") || !strings.Contains(v, "codex · first") {
 			t.Fatalf("key %q changed or dismissed the pending close dialog:\n%s", key, v)
 		}
 	}
 	m, _ = boardKey(m, "n")
-	if strings.Contains(m.View(), "Close agent?") {
+	if strings.Contains(m.View(), "End session?") {
 		t.Fatalf("expected 'n' to dismiss dialog:\n%s", m.View())
 	}
 	if _, err := store.Load("first"); err != nil {
@@ -112,7 +112,7 @@ func TestCloseAgentCancellation(t *testing.T) {
 					t.Fatalf("cancel key %q unexpectedly returned a command", key)
 				}
 			}
-			if strings.Contains(m.View(), "Close agent?") {
+			if strings.Contains(m.View(), "End session?") {
 				t.Fatalf("confirmation dialog still visible after cancellation:\n%s", m.View())
 			}
 			if _, err := store.Load("first"); err != nil {
@@ -134,7 +134,7 @@ func TestCloseAgentConfirmation(t *testing.T) {
 				m, _ = boardKey(m, key)
 			}
 			view := m.View()
-			if strings.Contains(view, "Close agent?") {
+			if strings.Contains(view, "End session?") {
 				t.Fatalf("confirmation dialog still visible after confirm:\n%s", view)
 			}
 			if _, err := store.Load("first"); !os.IsNotExist(err) {
@@ -187,7 +187,7 @@ func TestCloseAgentAlreadyRemoved(t *testing.T) {
 	updated, _ := m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
 	m, _ = boardKey(m, "y")
-	if strings.Contains(m.View(), "Close agent?") {
+	if strings.Contains(m.View(), "End session?") {
 		t.Fatalf("expected stale confirmation to close harmlessly:\n%s", m.View())
 	}
 	if _, err := store.Load("second"); err != nil {
@@ -221,7 +221,7 @@ func TestCloseAgentEmptySector(t *testing.T) {
 	updated, _ := m.Update(tui.SessionsChangedMsg{})
 	m = updated.(tui.Model)
 	m, _ = boardKey(m, "d")
-	if strings.Contains(m.View(), "Close agent?") {
+	if strings.Contains(m.View(), "End session?") {
 		t.Fatalf("expected no dialog for an empty sector:\n%s", m.View())
 	}
 	assertNoCloseCommand(t, logPath)

@@ -472,11 +472,11 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if s, ok := m.focusedSession(); ok && s.ID != "" {
 			m.mode = modeConfirmDelete
 			m.pendingDelete = deleteDialog{
-				heading:   "Close agent?",
+				heading:   "End session?",
 				name:      s.Title,
 				detail:    fmt.Sprintf("%s · %s", s.Agent, s.ID),
 				message:   "The agent process will stop.\nIts session will be removed.",
-				action:    "Close",
+				action:    "End session",
 				onConfirm: func(m *Model) { m.closeSession(s.ID) },
 			}
 		}
@@ -1116,11 +1116,12 @@ func (m Model) renderDeleteDialog(innerW int) string {
 	details = row.Foreground(colDim).Render(details)
 	warning := row.Render(dialog.message)
 	button := func(label string, selected bool, color lipgloss.Color) string {
-		style := base.Width(12).Align(lipgloss.Center).Foreground(colDim)
+		text := "[ " + label + " ]"
+		style := base.Width(max(12, lipgloss.Width(text))).Align(lipgloss.Center).Foreground(colDim)
 		if selected {
 			style = style.Foreground(color).Bold(true)
 		}
-		return style.Render("[ " + label + " ]")
+		return style.Render(text)
 	}
 	buttons := row.Render(button(dialog.action, !dialog.cancelSelected, colErrBar) + base.Render("    ") +
 		button("Cancel", dialog.cancelSelected, colTitleHi))

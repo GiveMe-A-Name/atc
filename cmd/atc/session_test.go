@@ -168,7 +168,7 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 	key("\x1c")
 	expect("Test hook ownership")
 	key("d")
-	expect("Close agent?")
+	expect("End session?")
 	key("y")
 	// A confirmed close removes both the record and its live session.
 	records := filepath.Join(stateRoot, "atc", "zmx-sessions", "*.json")
