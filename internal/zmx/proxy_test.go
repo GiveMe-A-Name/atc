@@ -178,6 +178,17 @@ func TestRunAttachedCtrlSlashTriggers(t *testing.T) {
 			trigger:  "\x1b[27;69;47~",
 			wantRecv: "\x1c",
 		},
+		{
+			name:     "kitty CSI u fullwidth slash",
+			prefix:   "zh",
+			trigger:  "\x1b[65295;5u",
+			wantRecv: "zh\x1c",
+		},
+		{
+			name:     "kitty CSI u base layout key overrides CJK fallback",
+			trigger:  "\x1b[12289::47;5u",
+			wantRecv: "\x1c",
+		},
 	}
 
 	for _, tc := range cases {
@@ -195,8 +206,80 @@ func TestRunAttachedCtrlSlashTriggers(t *testing.T) {
 	}
 }
 
+func TestRunAttachedCtrlBackslashTriggers(t *testing.T) {
+	cases := []struct {
+		name     string
+		prefix   string
+		trigger  string
+		wantRecv string
+	}{
+		{
+			name:     "kitty CSI u backslash",
+			prefix:   "draft",
+			trigger:  "\x1b[92;5u",
+			wantRecv: "draft\x1c",
+		},
+		{
+			name:     "kitty CSI u explicit press",
+			trigger:  "\x1b[92;5:1u",
+			wantRecv: "\x1c",
+		},
+		{
+			name:     "kitty-1 Chinese IME ideographic comma",
+			prefix:   "你好、",
+			trigger:  "\x1b[12289;5u",
+			wantRecv: "你好、\x1c",
+		},
+		{
+			name:     "kitty-5 Chinese IME with base layout key",
+			prefix:   "中文",
+			trigger:  "\x1b[12289::92;5u",
+			wantRecv: "中文\x1c",
+		},
+		{
+			name:     "kitty CSI u fullwidth backslash",
+			trigger:  "\x1b[65340;5u",
+			wantRecv: "\x1c",
+		},
+		{
+			name:     "xterm modifyOtherKeys backslash",
+			trigger:  "\x1b[27;5;92~",
+			wantRecv: "\x1c",
+		},
+		{
+			name:     "xterm modifyOtherKeys ideographic comma",
+			trigger:  "\x1b[27;5;12289~",
+			wantRecv: "\x1c",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outcome, got := runCaptureWithInput(t, func(w io.Writer) {
+				split := len(tc.trigger) / 2
+				_, _ = io.WriteString(w, tc.prefix+tc.trigger[:split])
+				time.Sleep(2 * time.Millisecond)
+				_, _ = io.WriteString(w, tc.trigger[split:])
+			})
+			if outcome != zmx.AttachDetached {
+				t.Fatalf("expected AttachDetached, got %v", outcome)
+			}
+			if string(got) != tc.wantRecv {
+				t.Fatalf("forwarded bytes = %s, want %s", hex.EncodeToString(got), hex.EncodeToString([]byte(tc.wantRecv)))
+			}
+		})
+	}
+}
+
 func TestRunAttachedMinimapShortcut(t *testing.T) {
-	for _, key := range []string{"\x1b[59;5u", "\x1b[59;5:1u", "\x1b[27;5;59~"} {
+	for _, key := range []string{
+		"\x1b[59;5u",
+		"\x1b[59;5:1u",
+		"\x1b[27;5;59~",
+		"\x1b[65307;5u",
+		"\x1b[65307::59;5u",
+		"\x1b[27;5;65307~",
+	} {
 		outcome, got := runCaptureWithInput(t, func(w io.Writer) {
 			split := len(key) / 2
 			_, _ = io.WriteString(w, "draft;"+key[:split])
@@ -230,10 +313,12 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		_, _ = io.WriteString(w, "\x1b[47;5:2u")
 		_, _ = io.WriteString(w, "\x1b[47;5:3u")
 
-		// F2, Ctrl+T and ordinary semicolons pass through.
+		// F2, Ctrl+T and ordinary semicolons/CJK punctuation pass through.
 		_, _ = io.WriteString(w, "\x1bOQ\x1b[1;1:3Q\x14\x1b[116;5u;\x1b[59;1u\x1b[59;6u")
-		// Holding or releasing Ctrl+; must not open the map.
-		_, _ = io.WriteString(w, "\x1b[59;5:2u\x1b[59;5:3u")
+		_, _ = io.WriteString(w, "、；\x1b[12289;1u\x1b[12289;6u\x1b[65307;1u\x1b[65307;6u")
+		// Holding or releasing Ctrl+; or Ctrl+\ (including IME codes) must not trigger or forward.
+		_, _ = io.WriteString(w, "\x1b[59;5:2u\x1b[59;5:3u\x1b[65307;5:2u\x1b[65307;5:3u")
+		_, _ = io.WriteString(w, "\x1b[92;5:2u\x1b[92;5:3u\x1b[12289;5:2u\x1b[12289;5:3u\x1b[12289::92;5:3u")
 
 		// Normal Ctrl+\ detach must exit RunAttached with AttachDetached.
 		_, _ = io.WriteString(w, "\x1c")
@@ -251,6 +336,7 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		"\x1b[47;7u" +
 		"\x1b[27;6;47~" +
 		"\x1bOQ\x1b[1;1:3Q\x14\x1b[116;5u;\x1b[59;1u\x1b[59;6u" +
+		"、；\x1b[12289;1u\x1b[12289;6u\x1b[65307;1u\x1b[65307;6u" +
 		"\x1c"
 	if string(got) != want {
 		t.Fatalf("forwarded bytes mismatch:\n got: %q (%s)\nwant: %q (%s)",

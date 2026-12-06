@@ -4,6 +4,7 @@ package termkey
 import (
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Event identifies the phase of a key reported by the terminal.
@@ -15,8 +16,10 @@ const (
 	Release
 )
 
-// DecodeCtrlCSI recognizes Ctrl-only ASCII keys in Kitty and xterm keyboard
-// sequences. seq starts after ESC [ and includes the final byte.
+// DecodeCtrlCSI recognizes Ctrl-only ASCII keys (including non-ASCII layout
+// keys that carry an ASCII base layout key or CJK punctuation equivalents) in
+// Kitty and xterm keyboard sequences. seq starts after ESC [ and includes the
+// final byte.
 func DecodeCtrlCSI(seq []byte) (rune, Event) {
 	key, modifiers, event := decodeCSI(seq)
 	if modifiers != 4 {
@@ -36,13 +39,20 @@ func decodeCSI(seq []byte) (rune, int, Event) {
 		return 0, 0, 0
 	}
 	parts := strings.Split(string(seq[:len(seq)-1]), ";")
-	var code string
+	var code, base string
 	modifier := "1"
 	event := Press
 	switch seq[len(seq)-1] {
 	case 'u':
-		// Kitty: key[:alternates] ; modifiers[:event] [; text] u
-		code, _, _ = strings.Cut(parts[0], ":")
+		// Kitty: key[:shifted[:base]] ; modifiers[:event] [; text] u
+		keyParts := strings.Split(parts[0], ":")
+		if len(keyParts) > 3 {
+			return 0, 0, 0
+		}
+		code = keyParts[0]
+		if len(keyParts) == 3 {
+			base = keyParts[2]
+		}
 		if len(parts) >= 2 {
 			var phase string
 			modifier, phase, _ = strings.Cut(parts[1], ":")
@@ -72,8 +82,37 @@ func decodeCSI(seq []byte) (rune, int, Event) {
 		return 0, 0, 0
 	}
 	key, err := strconv.Atoi(code)
-	if err != nil || key <= 0 || key > 127 {
+	if err != nil || key <= 0 || key > unicode.MaxRune {
 		return 0, 0, 0
 	}
-	return rune(key), (mod - 1) &^ (64 | 128), event
+	r, ok := normalizeASCIIKey(rune(key), base)
+	if !ok {
+		return 0, 0, 0
+	}
+	return r, (mod - 1) &^ (64 | 128), event
+}
+
+func normalizeASCIIKey(key rune, base string) (rune, bool) {
+	if key > 0 && key <= 127 {
+		return key, true
+	}
+	if base != "" {
+		b, err := strconv.Atoi(base)
+		if err != nil {
+			return 0, false
+		}
+		if b > 0 && b <= 127 {
+			return rune(b), true
+		}
+	}
+	switch key {
+	case '、', '＼':
+		return '\\', true
+	case '；':
+		return ';', true
+	case '／':
+		return '/', true
+	default:
+		return 0, false
+	}
 }

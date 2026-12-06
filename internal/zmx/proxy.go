@@ -42,12 +42,12 @@ const (
 )
 
 // RunAttached runs a zmx attach command inside a local PTY so ATC can intercept
-// Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys) while forwarding
-// all other terminal I/O and window resizes transparently. When Ctrl+/ is
-// pressed, RunAttached sends Ctrl+\ to detach zmx cleanly and returns
-// AttachToggleShell. With showMap supplied, an extended Ctrl+; key freezes the
-// screen and runs the minimap after detaching. AttachResume tells the caller to
-// reattach by ID.
+// Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys), extended Ctrl+\
+// (including IME-mapped Kitty/xterm sequences), and, when showMap is supplied,
+// extended Ctrl+; while forwarding all other terminal I/O and window resizes
+// transparently. When an intercepted shortcut is pressed, RunAttached sends
+// Ctrl+\ (0x1c) to detach zmx cleanly and returns the matching AttachOutcome.
+// AttachResume tells the caller to reattach by ID.
 func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func() error) (AttachOutcome, error) {
 	if stdin == nil {
 		stdin = os.Stdin
@@ -219,12 +219,12 @@ func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func(
 				if !ok {
 					return
 				}
-				forward, triggered := scanner.feed(chunk)
+				forward, nextOutcome, triggered := scanner.feed(chunk)
 				if len(forward) > 0 {
 					_, _ = ptmx.Write(forward)
 				}
-				if triggered != AttachDetached {
-					outcome = triggered
+				if triggered {
+					outcome = nextOutcome
 					if outcome == AttachResume {
 						output.hold()
 					}
@@ -349,7 +349,7 @@ func (s *shortcutScanner) flush() []byte {
 	return out
 }
 
-func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOutcome) {
+func (s *shortcutScanner) feed(data []byte) (forward []byte, outcome AttachOutcome, triggered bool) {
 	var buf []byte
 	if len(s.pending) > 0 {
 		buf = append(s.pending, data...)
@@ -363,7 +363,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		idx := bytes.IndexAny(buf[i:], "\x1f\x1b")
 		if idx < 0 {
 			forward = append(forward, buf[i:]...)
-			return forward, AttachDetached
+			return forward, AttachDetached, false
 		}
 		j := i + idx
 		if j > i {
@@ -371,14 +371,14 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		}
 
 		if buf[j] == ctrlSlashByte {
-			return forward, AttachToggleShell
+			return forward, AttachToggleShell, true
 		}
 
 		// buf[j] == escByte
 		rem := buf[j:]
 		if len(rem) == 1 {
 			s.pending = append([]byte(nil), rem...)
-			return forward, AttachDetached
+			return forward, AttachDetached, false
 		}
 		if rem[1] != '[' {
 			if rem[1] == ctrlSlashByte {
@@ -399,7 +399,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		if k == len(rem) {
 			if len(rem) < maxCSILen {
 				s.pending = append([]byte(nil), rem...)
-				return forward, AttachDetached
+				return forward, AttachDetached, false
 			}
 			forward = append(forward, escByte, '[')
 			i = j + 2
@@ -409,13 +409,17 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		if rem[k] == 'u' || rem[k] == '~' {
 			key, event := termkey.DecodeCtrlCSI(rem[2 : k+1])
 			switch {
+			case key == '\\':
+				if event == termkey.Press {
+					return forward, AttachDetached, true
+				}
 			case key == '/':
 				if event == termkey.Press {
-					return forward, AttachToggleShell
+					return forward, AttachToggleShell, true
 				}
 			case key == ';' && s.mapEnabled:
 				if event == termkey.Press {
-					return forward, AttachResume
+					return forward, AttachResume, true
 				}
 			default:
 				forward = append(forward, rem[:k+1]...)
@@ -431,7 +435,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, triggered AttachOut
 		i = j + 2
 	}
 
-	return forward, AttachDetached
+	return forward, AttachDetached, false
 }
 
 func isCSIParamByte(b byte) bool {
