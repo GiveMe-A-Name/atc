@@ -29,6 +29,8 @@ After upgrading ATC, rerun `atc setup-hooks` (and open `/hooks` in Codex to trus
 
 Run `atc --help` for commands, TUI keybindings, status indicators, and configuration paths, or `atc help <command>` for command-specific details.
 
+Selecting a workspace on the board focuses its first unread result (`ready`). If none is ready, focus goes to the first question or permission request (equal priority), then an error, a working session, or an idle session. Cards stay in list order. Selection alone does not mark a result as seen, and status updates do not move your cursor.
+
 Press `Ctrl+/` from the board or an agent to open that workspace’s shell. Press it again to return to the board or agent you came from without stopping your commands. In the workspace shell, `Ctrl+\` goes to the terminal as usual; it does not switch views. Even after quitting and reopening ATC, `Ctrl+/` reconnects to the same shell. Use `exit` or Ctrl+D at an empty prompt to end it; next time you’ll get a fresh shell.
 
 In an attached agent session, press `Ctrl+;` to open the live session map. Use the arrows to inspect workspaces and sessions, Enter to switch, or Esc or `Ctrl+;` to return to the current session. The shortcut requires a terminal that reports `Ctrl+;` separately from a plain semicolon (Kitty CSI u or xterm modifyOtherKeys). In Ghostty, `keybind = ctrl+semicolon=csi:59;5u` can explicitly send that event in any keyboard mode.

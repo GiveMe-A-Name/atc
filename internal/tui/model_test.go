@@ -504,6 +504,102 @@ func TestDirectionalFocusAndTabCycling(t *testing.T) {
 	}
 }
 
+func TestWorkspaceSwitchFocusesFirstSessionByStatus(t *testing.T) {
+	for _, tc := range []struct {
+		states string // current card order
+		want   int    // one-based card number
+	}{
+		{"seen idle working err perm ask ready ready", 7},
+		{"seen working err ask perm", 4},
+		{"idle working err perm ask", 4},
+		{"idle working err err", 3},
+		{"seen idle working working", 3},
+		{"idle idle", 1},
+	} {
+		t.Run(tc.states, func(t *testing.T) {
+			store, err := state.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, status := range strings.Fields(tc.states) {
+				title := fmt.Sprintf("card-%d", i+1)
+				s := state.Session{ID: title, Title: title, Sector: "target", Agent: "codex", CreatedAt: time.Unix(int64(i), 0)}
+				switch status {
+				case "ready", "seen":
+					s.SetReady(s.CreatedAt)
+					if status == "seen" {
+						s.MarkSeen()
+					}
+				case "ask":
+					s.SetAsk("")
+				case "perm":
+					s.SetPerm("")
+				case "err":
+					s.SetErr("")
+				case "working":
+					s.SetWorking()
+				case "idle":
+					s.SetIdle()
+				default:
+					t.Fatalf("unknown fixture state %q", status)
+				}
+				if err := store.Save(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := config.Config{Sectors: []config.Sector{{Name: "start"}, {Name: "target"}}}
+			m := tui.New(cfg, "", store)
+			t.Cleanup(m.Close)
+			updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+			m, cmd := boardKey(updated.(tui.Model), "right")
+			want := fmt.Sprintf("█ ▸ ◈ card-%d", tc.want)
+			if cmd != nil || !strings.Contains(m.View(), want) {
+				t.Fatalf("expected %q without attaching:\n%s", want, m.View())
+			}
+			if tc.want > 1 {
+				m, _ = boardKey(m, "up")
+				if !strings.Contains(m.View(), fmt.Sprintf("█ ▸ ◈ card-%d", tc.want-1)) {
+					t.Fatalf("workspace switch reordered cards:\n%s", m.View())
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceFocusChangesOnSelectionNotRefresh(t *testing.T) {
+	store, err := state.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := state.Session{ID: "first", Title: "first", Sector: "target", Agent: "codex"}
+	second := state.Session{ID: "second", Title: "second", Sector: "target", Agent: "codex", CreatedAt: time.Now()}
+	second.SetWorking()
+	for _, s := range []state.Session{first, second} {
+		if err := store.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{Sectors: []config.Sector{{Name: "start"}, {Name: "target"}}}
+	m := tui.New(cfg, "", store)
+	t.Cleanup(m.Close)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = boardKey(updated.(tui.Model), "2")
+	first.SetReady(time.Now())
+	if err := store.Save(first); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ = m.Update(tui.SessionsChangedMsg{})
+	m = updated.(tui.Model)
+	if view := m.View(); !strings.Contains(view, "█ ▸ ◈ second") || !strings.Contains(view, "codex · ready") {
+		t.Fatalf("new completion should be visible without moving focus:\n%s", view)
+	}
+	m, _ = boardKey(m, "1")
+	m, cmd := boardKey(m, "2")
+	if view := m.View(); cmd != nil || !strings.Contains(view, "█ ▸ ◈ first") || !strings.Contains(view, "codex · ready") {
+		t.Fatalf("switching back should select the unread card without opening or acknowledging it:\n%s", view)
+	}
+}
+
 func TestHorizontalKeysSwitchWorkspacesFromCards(t *testing.T) {
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
