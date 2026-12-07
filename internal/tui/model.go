@@ -300,6 +300,27 @@ func (m *Model) selectWorkspace(target int) {
 	}
 	m.workspaceIdx = target
 	m.agentIdx = 0
+	tasks := m.sectorTasks(target)
+	for i := 1; i < len(tasks); i++ {
+		if focusPriority(tasks[i]) < focusPriority(tasks[m.agentIdx]) {
+			m.agentIdx = i
+		}
+	}
+}
+
+func focusPriority(s state.Session) int {
+	switch s.EffectiveState() {
+	case state.StateReady:
+		return 0
+	case state.StateAsk, state.StatePerm:
+		return 1
+	case state.StateErr:
+		return 2
+	case state.StateWorking:
+		return 3
+	default: // idle, including previously seen completions
+		return 4
+	}
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
