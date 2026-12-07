@@ -83,7 +83,8 @@ func (names WorkspaceShells) Command(sec config.Sector, cwd string) (*exec.Cmd, 
 			return nil, fmt.Errorf("shell not found: %s", shell)
 		}
 	}
-	const wrapper = `CDPATH= cd -- "$3" || exit 1
+	const wrapper = `unset ZMX_NO_DETACH_KEY
+CDPATH= cd -- "$3" || exit 1
 printf '\033[2m[atc: %s] Ctrl+/ to return · exit or Ctrl-D to close\033[0m\n' "$2"
 exec "$1"`
 	cmd := exec.Command("zmx", "attach", name, "/usr/bin/env", "/bin/sh", "-c", wrapper, "atc", shell, sec.Name, cwd)

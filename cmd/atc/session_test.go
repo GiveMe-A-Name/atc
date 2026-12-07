@@ -424,7 +424,15 @@ func TestWorkspaceShellRoundTrip(t *testing.T) {
 	if got := p.probe("again", "first"); got != kept {
 		t.Fatalf("after workspace switch: got %+v, want %+v", got, kept)
 	}
-	p.key("\x1c") // Native zmx detach must also leave the workspace shell alive.
+	// With ISIG enabled the foreground job, not ATC or zmx, owns VQUIT.
+	p.key(`sh -c 'trap "echo received-QUIT; exit 0" QUIT; echo waiting-$1; read line' sh for-QUIT` + "\r")
+	p.expect("waiting-for-QUIT")
+	p.key("\x1c")
+	p.expect("received-QUIT")
+	if got := p.probe("after-quit", "first"); got != kept {
+		t.Fatalf("foreground SIGQUIT disturbed the workspace shell: got %+v, want %+v", got, kept)
+	}
+	p.key(legacy)
 	p.expect("quit")
 	p.quit()
 
@@ -576,13 +584,20 @@ done
 	if got := p.probe("inside-agent", "agent-ws"); got != fromBoard {
 		t.Fatalf("agent did not open the board shell: got %+v, want %+v", got, fromBoard)
 	}
+	// A raw-mode job must receive the original bytes (including IME and key-up
+	// events), but no synthetic Ctrl+backslash when Ctrl+/ hides this client.
+	const nativeKeys = "\x1c\x1b[92;5u\x1b[92;5:2u\x1b[12289::92;5:3u\x1b[27;5;92~"
+	key(fmt.Sprintf(`m=$(stty -g); stty raw -echo; printf 'raw-%%s\n' ready; dd bs=1 count=%d 2>/dev/null | od -An -v -tx1 | tr -d ' \n'; stty "$m"; echo :end-raw`+"\r", len(nativeKeys)))
+	expect("raw-ready")
 	key("\x1b[47;5u")
 	expect("agent-draft")
 	key("-after-toggle\r")
 	expect("AGENT-ECHO:agent-draft-after-toggle:" + agentPID)
 
 	key("\x1b[47;5u")
-	expect("test-sh> ")
+	expect("raw-ready")
+	key(nativeKeys)
+	expect(fmt.Sprintf("%x:end-raw", nativeKeys))
 	if got := p.probe("agent-again", "agent-ws"); got != fromBoard {
 		t.Fatalf("agent toggle restarted shell: got %+v, want %+v", got, fromBoard)
 	}
