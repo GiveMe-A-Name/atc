@@ -24,8 +24,7 @@ type shellExec struct {
 }
 
 func (s *shellExec) Run() error {
-	outcome, err := zmx.RunAttached(s.cmd, s.stdin, s.stdout, nil)
-	// Native zmx detach and a real shell exit both close the client.
+	outcome, err := zmx.RunWorkspaceShell(s.cmd, s.stdin, s.stdout)
 	if outcome != zmx.AttachToggleShell && s.names.CheckClosed(s.root) == nil {
 		delete(s.names, s.root)
 	}
