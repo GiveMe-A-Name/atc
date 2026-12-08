@@ -72,6 +72,10 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		if s.Agent != agent {
 			return false
 		}
+		// agy gives the card to each conversation as its SessionStart arrives.
+		if agent == "agy" && ev == "sessionstart" {
+			return true
+		}
 		return s.AgentSessionID == nativeID || (bind && s.AgentSessionID == current.AgentSessionID)
 	}
 	if !accepts(&current) {
@@ -95,6 +99,12 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 			}
 		}
 		if nativeID != "" && nativeID != s.AgentSessionID {
+			if agent == "agy" && s.AgentSessionID != "" {
+				s.SetIdle()
+				if !s.TitleLocked {
+					s.Title = ""
+				}
+			}
 			s.AgentSessionID = nativeID
 			s.CodexTurnID = ""
 			s.CodexInterrupted = false

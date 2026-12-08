@@ -249,6 +249,31 @@ func TestClaudeAndAgyOnlyAcceptTheirForegroundConversation(t *testing.T) {
 	}
 }
 
+func TestAgySessionStartReplacesCardConversation(t *testing.T) {
+	for _, root := range []string{`,"rootConversationId":"B"`, `,"rootConversationId":"A"`, ""} {
+		t.Run("new conversation"+root, func(t *testing.T) {
+			c := newHookCard(t, "agy")
+			c.send("PreInvocation", `{"conversationId":"A","lastUserInput":"Old task"}`)
+			c.send("Stop", `{"conversationId":"A","last_assistant_message":"Old reply"}`)
+			start := `{"conversationId":"B"` + root + `}`
+			s := c.send("SessionStart", start)
+			if s.AgentSessionID != "B" || !s.IsCleanIdle() || s.Title != "" {
+				t.Fatalf("replacement: %+v", s)
+			}
+			s = c.send("PreInvocation", `{"conversationId":"B","lastUserInput":"New task"}`)
+			if s.RawState != state.StateWorking || s.Title != "New task" {
+				t.Fatalf("new prompt: %+v", s)
+			}
+			c.unchanged(s, "SessionStart", start)
+			c.unchanged(s, "Stop", `{"conversationId":"A","last_assistant_message":"Late reply"}`)
+			s = c.send("Stop", `{"conversationId":"B","last_assistant_message":"New reply"}`)
+			if s.RawState != state.StateReady || s.LastReply != "New reply" {
+				t.Fatalf("new reply: %+v", s)
+			}
+		})
+	}
+}
+
 func TestClaudeRootPermissionRetryAndFailure(t *testing.T) {
 	c := newHookCard(t, "claude")
 	for _, step := range []struct{ event, extra, want string }{
