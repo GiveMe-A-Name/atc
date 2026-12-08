@@ -48,7 +48,7 @@ func canBindConversation(s state.Session, agent, event, id string, p map[string]
 	case "claude":
 		return event == "userpromptsubmit"
 	case "agy":
-		return s.AgentSessionID == "" && (event == "sessionstart" || event == "preinvocation")
+		return s.AgentSessionID == "" && event == "preinvocation"
 	case "codex":
 		unbound := s.AgentSessionID == ""
 		if event != "userpromptsubmit" && !(unbound && (event == "precompact" || (event == "premodelrequest" && firstString(p, "kind") == "sampling"))) {
