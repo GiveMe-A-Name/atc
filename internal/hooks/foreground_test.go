@@ -249,8 +249,22 @@ func TestClaudeAndAgyOnlyAcceptTheirForegroundConversation(t *testing.T) {
 	}
 }
 
+func TestAgySubagentCannotTakeOverCard(t *testing.T) {
+	c := newHookCard(t, "agy")
+	root := `{"conversationId":"A","rootConversationId":"A","lastUserInput":"Main task"}`
+	child := `{"conversationId":"B","rootConversationId":"A"}`
+	s := c.send("PreInvocation", root)
+	for _, event := range []string{"SessionStart", "PreInvocation", "Stop"} {
+		c.unchanged(s, event, child)
+	}
+	s = c.send("Stop", root)
+	if s.AgentSessionID != "A" || s.RawState != state.StateReady {
+		t.Fatalf("main conversation did not finish: %+v", s)
+	}
+}
+
 func TestAgySessionStartReplacesCardConversation(t *testing.T) {
-	for _, root := range []string{`,"rootConversationId":"B"`, `,"rootConversationId":"A"`, ""} {
+	for _, root := range []string{`,"rootConversationId":"B"`, ""} {
 		t.Run("new conversation"+root, func(t *testing.T) {
 			c := newHookCard(t, "agy")
 			c.send("PreInvocation", `{"conversationId":"A","lastUserInput":"Old task"}`)
