@@ -72,7 +72,7 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 		if s.Agent != agent {
 			return false
 		}
-		// agy gives the card to each conversation as its SessionStart arrives.
+		// agy gives the card to each new root conversation on SessionStart.
 		if agent == "agy" && ev == "sessionstart" {
 			return true
 		}
