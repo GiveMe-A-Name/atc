@@ -18,6 +18,7 @@ func TestAgyStopReportsWhetherWorkRemains(t *testing.T) {
 	}{
 		{"background-work", `{"terminationReason":"NO_TOOL_CALL","fullyIdle":false}`, state.StateWorking, ""},
 		{"cancelled", `{"terminationReason":"USER_CANCELED","fullyIdle":true}`, state.StateIdle, ""},
+		{"cancelled-with-background-work", `{"terminationReason":"USER_CANCELED","fullyIdle":false}`, state.StateWorking, ""},
 		{"completed", `{"terminationReason":"NO_TOOL_CALL","fullyIdle":true}`, state.StateReady, ""},
 		{"older-payload", `{}`, state.StateReady, ""},
 		{"failed", `{"terminationReason":"ERROR","error":"HTTP 429","fullyIdle":false}`, state.StateErr, "rate limit"},

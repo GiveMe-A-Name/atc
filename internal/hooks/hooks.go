@@ -106,6 +106,7 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 				}
 			}
 			s.AgentSessionID = nativeID
+			s.AgyActivitySeen = false
 			s.CodexTurnID = ""
 			s.CodexInterrupted = false
 			s.CodexCompacting = false
@@ -122,8 +123,19 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 			}
 		}
 
+		// Status-line snapshots have no turn ID. Start each root turn unarmed,
+		// even when consecutive prompts leave the card visibly working.
+		invocation, _ := payload["invocationNum"].(float64)
+		agyInvocation := agent == "agy" && ev == "preinvocation"
+		if agyInvocation && invocation == 0 {
+			s.AgyActivitySeen = false
+		}
 		applyTransition(s, agent, event, payload, reply, time.Now())
-		return *s != before
+		fullyIdle, reported := payload["fullyIdle"].(bool)
+		busyStop := agent == "agy" && ev == "stop" && reported && !fullyIdle
+		// A continuing model invocation or non-idle Stop also fences an
+		// older status callback, even when the card already says working.
+		return *s != before || agyInvocation || busyStop
 	})
 	if os.IsNotExist(err) {
 		return res, nil
@@ -281,10 +293,11 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			errMsg := firstString(payload, "error")
 			if reason == "ERROR" || errMsg != "" {
 				s.SetErr(classifyErrorReason(errMsg))
-			} else if reason == "USER_CANCELED" {
-				s.SetIdle()
 			} else if idle, reported := payload["fullyIdle"].(bool); reported && !idle {
 				s.SetWorking()
+				s.AgyActivitySeen = true // the hook itself confirms background work
+			} else if reason == "USER_CANCELED" {
+				s.SetIdle()
 			} else {
 				s.SetReady(now)
 				s.SetLastReply(reply)

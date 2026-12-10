@@ -29,6 +29,7 @@ type Session struct {
 	Sector            string     `json:"sector"`
 	Agent             string     `json:"agent"`
 	AgentSessionID    string     `json:"agent_session_id,omitempty"`
+	AgyActivitySeen   bool       `json:"agy_activity_seen,omitempty"`
 	CodexTurnID       string     `json:"codex_turn_id,omitempty"`
 	CodexInterrupted  bool       `json:"codex_interrupted,omitempty"`
 	CodexCompacting   bool       `json:"codex_compacting,omitempty"`

@@ -81,6 +81,9 @@ func Start(id, sector, agent, agentCommand, cwd string, set map[string]string, u
 	if err != nil {
 		return nil, err
 	}
+	if agent == "agy" {
+		agentCommand = agyLaunchCommand(agentCommand, exe, set)
+	}
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
