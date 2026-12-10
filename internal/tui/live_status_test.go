@@ -104,6 +104,12 @@ func TestOpenBoardsReceiveEveryAgentsCompletion(t *testing.T) {
 			}
 		}()
 		stop := sync.OnceFunc(func() {
+			// No more assertions read this board. Drain the remaining frames so
+			// the PTY writer can flush its final render and exit on macOS.
+			go func() {
+				for range output {
+				}
+			}()
 			_, _ = tty.WriteString("q")
 			if err := cmd.Wait(); err != nil && !t.Failed() {
 				t.Errorf("board exit: %v", err)

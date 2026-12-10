@@ -35,6 +35,11 @@ func main() {
 			writeUsage(os.Stderr)
 			os.Exit(2)
 		}
+	case "agy-statusline": // private callback from the per-launch agy settings
+		if err := runAgyStatusLine(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "atc agy-statusline: %v\n", err)
+			os.Exit(1)
+		}
 	case "hook":
 		if err := runHook(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "atc hook: %v\n", err)
