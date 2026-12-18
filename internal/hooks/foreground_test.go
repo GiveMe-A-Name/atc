@@ -306,3 +306,39 @@ func TestClaudeRootPermissionRetryAndFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeEscapeDuringResponse(t *testing.T) {
+	c := newHookCard(t, "claude")
+	const interrupt = `{"session_id":"root","prompt_id":"one","source":"user","reason":"stop","via":"terminal"}`
+	s := c.send("UserPromptSubmit", `{"session_id":"root","prompt_id":"one","prompt":"Explain the build"}`)
+	c.unchanged(s, "Interrupt", `{"prompt_id":"one"}`)
+	c.unchanged(s, "Interrupt", `{"session_id":"other","prompt_id":"one"}`)
+	c.unchanged(s, "Interrupt", `{"session_id":"root","prompt_id":"one","agent_id":"child"}`)
+	s = c.send("Interrupt", interrupt)
+	if !s.IsCleanIdle() || s.AgentSessionID != "root" {
+		t.Fatalf("after Esc: %+v", s)
+	}
+
+	// The interrupt can finish after a new submit, even for the same prompt text.
+	s = c.send("UserPromptSubmit", `{"session_id":"root","prompt_id":"two","prompt":"Explain the build"}`)
+	if s.RawState != state.StateWorking {
+		t.Fatalf("resubmission: %+v", s)
+	}
+	c.unchanged(s, "Interrupt", interrupt)
+	c.unchanged(s, "PostToolUseFailure", `{"session_id":"root","prompt_id":"one","is_interrupt":true}`)
+	s = c.send("Stop", `{"session_id":"root","prompt_id":"two","last_assistant_message":"Build passed"}`)
+	if s.RawState != state.StateReady || s.LastReply != "Build passed" {
+		t.Fatalf("normal completion: %+v", s)
+	}
+	c.unchanged(s, "Interrupt", `{"session_id":"root","prompt_id":"two"}`)
+}
+
+func TestClaudeEscapeAtPermissionPromptWithoutPromptID(t *testing.T) {
+	c := newHookCard(t, "claude")
+	c.send("UserPromptSubmit", `{"session_id":"root","prompt":"Run build"}`)
+	c.send("PermissionRequest", `{"session_id":"root","tool_name":"Bash"}`)
+	s := c.send("Interrupt", `{"session_id":"root","source":"user","reason":"permission_denied"}`)
+	if !s.IsCleanIdle() {
+		t.Fatalf("after Esc at permission prompt: %+v", s)
+	}
+}
