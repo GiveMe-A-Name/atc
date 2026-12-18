@@ -196,8 +196,8 @@ func TestRunAttachedCtrlSlashTriggers(t *testing.T) {
 			outcome, got := runCaptureWithInput(t, func(w io.Writer) {
 				_, _ = io.WriteString(w, tc.prefix+tc.trigger)
 			})
-			if outcome != zmx.AttachToggleShell {
-				t.Fatalf("expected AttachToggleShell, got %v", outcome)
+			if outcome != zmx.AttachDetached {
+				t.Fatalf("expected AttachDetached, got %v", outcome)
 			}
 			if string(got) != tc.wantRecv {
 				t.Fatalf("forwarded bytes = %s, want %s", hex.EncodeToString(got), hex.EncodeToString([]byte(tc.wantRecv)))
@@ -261,8 +261,8 @@ func TestRunAttachedCtrlBackslashTriggers(t *testing.T) {
 				time.Sleep(2 * time.Millisecond)
 				_, _ = io.WriteString(w, tc.trigger[split:])
 			})
-			if outcome != zmx.AttachDetached {
-				t.Fatalf("expected AttachDetached, got %v", outcome)
+			if outcome != zmx.AttachToggleShell {
+				t.Fatalf("expected AttachToggleShell, got %v", outcome)
 			}
 			if string(got) != tc.wantRecv {
 				t.Fatalf("forwarded bytes = %s, want %s", hex.EncodeToString(got), hex.EncodeToString([]byte(tc.wantRecv)))
@@ -320,8 +320,8 @@ func TestRunAttachedPassthroughSuppressAndNonCancelableExit(t *testing.T) {
 		_, _ = io.WriteString(w, "\x1b[59;5:2u\x1b[59;5:3u\x1b[65307;5:2u\x1b[65307;5:3u")
 		_, _ = io.WriteString(w, "\x1b[92;5:2u\x1b[92;5:3u\x1b[12289;5:2u\x1b[12289;5:3u\x1b[12289::92;5:3u")
 
-		// Normal Ctrl+\ detach must exit RunAttached with AttachDetached.
-		_, _ = io.WriteString(w, "\x1c")
+		// Normal Ctrl+/ detach must exit RunAttached with AttachDetached.
+		_, _ = io.WriteString(w, "\x1f")
 	})
 
 	if outcome != zmx.AttachDetached {
