@@ -33,12 +33,12 @@ func TestShellHintVisibleWithAndWithoutCards(t *testing.T) {
 	um, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m = um.(tui.Model)
 
-	if view := m.View(); !strings.Contains(view, "Ctrl+/ shell") {
-		t.Fatalf("expected 'Ctrl+/ shell' hint in an empty workspace:\n%s", view)
+	if view := m.View(); !strings.Contains(view, "Ctrl+\\ shell") {
+		t.Fatalf("expected 'Ctrl+\\ shell' hint in an empty workspace:\n%s", view)
 	}
 	m, _ = boardKey(m, "right")
-	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ shell-task") || !strings.Contains(view, "Ctrl+/ shell") {
-		t.Fatalf("expected the selected card and 'Ctrl+/ shell' hint:\n%s", view)
+	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ shell-task") || !strings.Contains(view, "Ctrl+\\ shell") {
+		t.Fatalf("expected the selected card and 'Ctrl+\\ shell' hint:\n%s", view)
 	}
 }
 
@@ -54,7 +54,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd when no sectors exist, got %v", cmd)
 		}
@@ -77,7 +77,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd for missing workspace, got %v", cmd)
 		}
@@ -103,7 +103,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd when workspace path is a file, got %v", cmd)
 		}
@@ -126,7 +126,7 @@ func TestOpenShellValidationErrors(t *testing.T) {
 		m = um.(tui.Model)
 
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd for nonexistent SHELL, got %v", cmd)
 		}
@@ -168,17 +168,17 @@ func TestOpenShellWithAndWithoutCardsCreatesNoSession(t *testing.T) {
 	}
 
 	m, _ = boardKey(m, "2")
-	m, cmd = boardKey(m, "ctrl+/")
+	m, cmd = boardKey(m, `ctrl+\`)
 	if cmd == nil {
 		t.Fatal("expected shell exec command from the empty workspace")
 	}
 
-	// Press Ctrl+/ while focused on a card.
+	// Press Ctrl+\ while focused on a card.
 	m, _ = boardKey(m, "1")
 	if view := m.View(); !strings.Contains(view, "█ ▸ ✻ existing-task") {
 		t.Fatalf("expected existing-task to have focus before opening the shell:\n%s", view)
 	}
-	m, cmd = boardKey(m, "ctrl+/")
+	m, cmd = boardKey(m, `ctrl+\`)
 	if cmd == nil {
 		t.Fatal("expected shell exec command from cards focus")
 	}
@@ -238,7 +238,7 @@ func TestShellDoneRefreshesAndPreservesFocus(t *testing.T) {
 	if !strings.Contains(view, "█ ▸ ✻ task-a2-updated") {
 		t.Fatalf("expected refreshed title with card focus preserved:\n%s", view)
 	}
-	if !strings.Contains(view, "Ctrl+/ shell") {
+	if !strings.Contains(view, "Ctrl+\\ shell") {
 		t.Fatalf("expected normal bottom bar hints after silent exit:\n%s", view)
 	}
 
@@ -250,7 +250,7 @@ func TestShellDoneRefreshesAndPreservesFocus(t *testing.T) {
 	}
 }
 
-func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
+func TestCtrlBackslashIgnoredInModalModes(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	store, err := state.NewStore(t.TempDir())
 	if err != nil {
@@ -272,7 +272,7 @@ func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
 		m = um.(tui.Model)
 		m, _ = boardKey(m, "n")
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd in spawn mode, got %v", cmd)
 		}
@@ -285,7 +285,7 @@ func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
 		m = um.(tui.Model)
 		m, _ = boardKey(m, "N")
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd in add-sector mode, got %v", cmd)
 		}
@@ -298,7 +298,7 @@ func TestCtrlSlashIgnoredInModalModes(t *testing.T) {
 		m = um.(tui.Model)
 		m, _ = boardKey(m, "d")
 		var cmd tea.Cmd
-		m, cmd = boardKey(m, "ctrl+/")
+		m, cmd = boardKey(m, `ctrl+\`)
 		if cmd != nil {
 			t.Fatalf("expected nil cmd in confirm-close mode, got %v", cmd)
 		}

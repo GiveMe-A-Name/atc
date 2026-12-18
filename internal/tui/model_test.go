@@ -216,9 +216,9 @@ func TestFocusedCardAndAgentIcons(t *testing.T) {
 	if strings.Count(view2, "█ ▸") != 1 {
 		t.Fatalf("only the idle card should have the cursor:\n%s", view2)
 	}
-	m, _ = boardKey(m, `ctrl+\`)
-	if !strings.Contains(m.View(), "█ ▸ ◈") {
-		t.Fatal("Ctrl+backslash moved focus away from the current card on the board")
+	m, cmd := boardKey(m, "ctrl+/")
+	if cmd != nil || !strings.Contains(m.View(), "█ ▸ ◈") {
+		t.Fatal("Ctrl+/ should leave the board unchanged")
 	}
 }
 

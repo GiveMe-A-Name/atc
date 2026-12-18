@@ -85,7 +85,7 @@ func (names WorkspaceShells) Command(sec config.Sector, cwd string) (*exec.Cmd, 
 	}
 	const wrapper = `unset ZMX_NO_DETACH_KEY
 CDPATH= cd -- "$3" || exit 1
-printf '\033[2m[atc: %s] Ctrl+/ to return · exit or Ctrl-D to close\033[0m\n' "$2"
+printf '\033[2m[atc: %s] Ctrl+\\ to return · exit or Ctrl-D to close\033[0m\n' "$2"
 exec "$1"`
 	cmd := exec.Command("zmx", "attach", name, "/usr/bin/env", "/bin/sh", "-c", wrapper, "atc", shell, sec.Name, cwd)
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {

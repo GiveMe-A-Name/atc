@@ -88,7 +88,7 @@ func TestSessionMinimapAcknowledgesOnlyAttachedReplies(t *testing.T) {
 
 	p.expect("quit")
 	sibling := spawn("sibling")
-	p.key("\x1c")
+	p.key("\x1f")
 	p.expect("quit")
 	p.key("2")
 	p.expect("▸ current")

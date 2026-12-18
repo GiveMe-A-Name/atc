@@ -453,9 +453,9 @@ TUI Keybindings:
              Enter attach · Space mark ready as seen
   Actions    n new agent (1-3 choose, 4/Esc cancel) · d close agent (y confirm, n/Esc cancel)
              N find a workspace folder or enter its path · D remove empty workspace (y confirm, n/Esc cancel)
-             Ctrl+/ workspace shell · q quit
-  Shell      Ctrl+/ return without closing · exit or Ctrl-D to close
-  Session    Ctrl+\ detach to board · Ctrl+/ workspace shell
+             Ctrl+\ workspace shell · q quit
+  Shell      Ctrl+\ return without closing · exit or Ctrl-D to close
+  Session    Ctrl+/ detach to board · Ctrl+\ workspace shell
              Ctrl+; live map (↑↓ workspace, ←→ session, Enter switch, Esc/Ctrl+; close)
              Ctrl+; requires extended terminal key reporting
 

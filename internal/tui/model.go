@@ -407,7 +407,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	default:
-		if m.mode == modeNormal && isCtrlSlashUnknownCSI(msg) {
+		if m.mode == modeNormal && isCtrlBackslashUnknownCSI(msg) {
 			m.statusMsg = ""
 			return m.openShell()
 		}
@@ -458,7 +458,7 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.spawnIdx = spawnAgentIndex(m.lastAgent, m.cfg.DefaultAgent)
 		return m, nil
 
-	case "ctrl+_", "ctrl+/":
+	case `ctrl+\`:
 		return m.openShell()
 
 	case "N":
@@ -807,9 +807,9 @@ func (m Model) openShell() (tea.Model, tea.Cmd) {
 	})
 }
 
-func isCtrlSlashUnknownCSI(msg tea.Msg) bool {
+func isCtrlBackslashUnknownCSI(msg tea.Msg) bool {
 	key, event := termkey.DecodeCtrlCSI(unknownCSI(msg))
-	return key == '/' && event == termkey.Press
+	return key == '\\' && event == termkey.Press
 }
 
 // Bubble Tea formats unrecognized input sequences as "?CSI[b0 b1 ...]?".
@@ -1202,7 +1202,7 @@ func (m Model) renderBottomBar(innerW int) string {
 		}
 		hints += renderHint("d", "close")
 	}
-	hints += renderHint("n", "new") + renderHint("Ctrl+/", "shell") + renderHint("N", "add") + renderHint("D", "remove") + renderHint("q", "quit")
+	hints += renderHint("n", "new") + renderHint("Ctrl+\\", "shell") + renderHint("N", "add") + renderHint("D", "remove") + renderHint("q", "quit")
 	return lipgloss.NewStyle().MaxWidth(innerW).Render(hints)
 }
 

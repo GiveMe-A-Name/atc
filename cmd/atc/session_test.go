@@ -160,14 +160,14 @@ while read -r line; do printf 'AGENT-REPLY:%s:%s\n' "$line" "$$"; done
 		defer l.Close()
 		listeners = append(listeners, l)
 	}
-	key("\x1c")
+	key("\x1f")
 	expect("Test hook ownership")
 	// A single Enter reattaches to the selected card after detach.
 	key("\r")
 	expect("AGENT-ONLINE:value with spaces")
 	key("hello\r")
 	expect("AGENT-REPLY:hello:" + strings.TrimSpace(string(started)))
-	key("\x1c")
+	key("\x1f")
 	expect("Test hook ownership")
 	key("d")
 	expect("End session?")
@@ -387,11 +387,11 @@ func TestWorkspaceShellRoundTrip(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	const legacy, kitty, xterm = "\x1f", "\x1b[47;5u", "\x1b[27;197;47~"
+	const legacy, kitty, xterm = "\x1c", "\x1b[92;5u", "\x1b[27;197;92~"
 	p := startTestBoard(t, ctx, bin)
 	p.expect("quit")
 	p.key(legacy)
-	if banner := p.expect("test-sh> "); !strings.Contains(banner, "[atc: first] Ctrl+/ to return") {
+	if banner := p.expect("test-sh> "); !strings.Contains(banner, "[atc: first] Ctrl+\\ to return") {
 		t.Fatalf("missing shell return hint: %q", banner)
 	}
 	initial := p.probe("initial", "first")
@@ -424,14 +424,15 @@ func TestWorkspaceShellRoundTrip(t *testing.T) {
 	if got := p.probe("again", "first"); got != kept {
 		t.Fatalf("after workspace switch: got %+v, want %+v", got, kept)
 	}
-	// With ISIG enabled the foreground job, not ATC or zmx, owns VQUIT.
-	p.key(`sh -c 'trap "echo received-QUIT; exit 0" QUIT; echo waiting-$1; read line' sh for-QUIT` + "\r")
-	p.expect("waiting-for-QUIT")
-	p.key("\x1c")
-	p.expect("received-QUIT")
-	if got := p.probe("after-quit", "first"); got != kept {
-		t.Fatalf("foreground SIGQUIT disturbed the workspace shell: got %+v, want %+v", got, kept)
-	}
+	// The legacy shortcut must hide the shell without sending SIGQUIT to the job.
+	p.key(`sh -c 'echo waiting-$1; read line; echo resumed-$line' sh for-input` + "\r")
+	p.expect("waiting-for-input")
+	p.key(legacy)
+	p.expect("quit")
+	p.key(legacy)
+	p.expect("waiting-for-input")
+	p.key("alive\r")
+	p.expect("resumed-alive")
 	p.key(legacy)
 	p.expect("quit")
 	p.quit()
@@ -555,14 +556,14 @@ done
 	expect, key, tty := p.expect, p.key, p.tty
 
 	expect("quit")
-	key("\x1f")
+	key("\x1c")
 	expect("test-sh> ")
 	key("saved=from-board\r")
 	fromBoard := p.probe("board-origin", "agent-ws")
 	if fromBoard.cwd != realProject || fromBoard.value != "from-board" {
 		t.Fatalf("unexpected board shell: %+v", fromBoard)
 	}
-	key("\x1f")
+	key("\x1c")
 	expect("quit")
 	key("n")
 	expect("New agent")
@@ -575,26 +576,26 @@ done
 	}
 	agentPID := strings.TrimSpace(string(pidBytes))
 
-	// A draft stays in the agent, not the workspace shell. Ctrl+/ in
+	// A draft stays in the agent, not the workspace shell. Ctrl+\ in
 	// the shell must return to this exact agent without submitting it.
 	key("agent-draft")
 	expect("agent-draft")
-	key("\x1f")
+	key("\x1c")
 	expect("test-sh> ")
 	if got := p.probe("inside-agent", "agent-ws"); got != fromBoard {
 		t.Fatalf("agent did not open the board shell: got %+v, want %+v", got, fromBoard)
 	}
 	// A raw-mode job must receive the original bytes (including IME and key-up
-	// events), but no synthetic Ctrl+backslash when Ctrl+/ hides this client.
-	const nativeKeys = "\x1c\x1b[92;5u\x1b[92;5:2u\x1b[12289::92;5:3u\x1b[27;5;92~"
+	// events) for Ctrl+/ while Ctrl+\ hides only the attach client.
+	const nativeKeys = "\x1f\x1b[47;5u\x1b[47;5:2u\x1b[65295::47;5:3u\x1b[27;5;47~"
 	key(fmt.Sprintf(`m=$(stty -g); stty raw -echo; printf 'raw-%%s\n' ready; dd bs=1 count=%d 2>/dev/null | od -An -v -tx1 | tr -d ' \n'; stty "$m"; echo :end-raw`+"\r", len(nativeKeys)))
 	expect("raw-ready")
-	key("\x1b[47;5u")
+	key("\x1b[92;5u")
 	expect("agent-draft")
 	key("-after-toggle\r")
 	expect("AGENT-ECHO:agent-draft-after-toggle:" + agentPID)
 
-	key("\x1b[47;5u")
+	key("\x1b[92;5u")
 	expect("raw-ready")
 	key(nativeKeys)
 	expect(fmt.Sprintf("%x:end-raw", nativeKeys))
@@ -608,7 +609,7 @@ done
 
 	// Split xterm modifyOtherKeys sequence also opens a fresh shell after exit.
 	key("\x1b")
-	key("[27;5;47~")
+	key("[27;5;92~")
 	expect("test-sh> ")
 	fresh := p.probe("fresh-in-agent", "agent-ws")
 	if fresh.pid == fromBoard.pid || fresh.value != "" || fresh.cwd != realProject {
@@ -630,7 +631,7 @@ done
 		t.Fatalf("first session: %v, %v", sessions, err)
 	}
 	first := sessions[0].ID
-	key("\x1c")
+	key("\x1f")
 	expect("quit")
 	key("n")
 	expect("New agent")
@@ -760,12 +761,13 @@ done
 	secondPID := strings.TrimSpace(string(secondPIDBytes))
 	key("kept")
 	expect("kept")
-	// Chinese IME Ctrl+; opens and closes the minimap, and Chinese IME Ctrl+\ detaches to the board.
+	// Chinese IME Ctrl+; opens and closes the minimap, and Chinese IME Ctrl+/ detaches to the board.
 	key("\x1b[65307;5u")
 	expect("Esc/Ctrl+; close")
+	key("\x1f\x1c") // Board and shell shortcuts stay inactive in the minimap.
 	key("\x1b[65307::59;5u")
 	expect("kept")
-	key("\x1b[12289;5u")
+	key("\x1b[65295;5u")
 	expect("quit")
 	key("\r")
 	expect("kept")
@@ -783,7 +785,7 @@ done
 	expect("AGENT-UP:" + agentPID)
 	key("in-first\r")
 	expect("AGENT-ECHO:in-first:" + agentPID)
-	key("\x1c")
+	key("\x1f")
 	expect("quit")
 	key("\r") // Board cursor follows the session we just detached from.
 	expect("AGENT-UP:" + agentPID)
@@ -796,9 +798,9 @@ done
 	key("-draft\r")
 	expect("AGENT-ECHO:kept-draft:" + secondPID)
 
-	// If the originating agent exits while in the shell, Ctrl+/ must go
+	// If the originating agent exits while in the shell, Ctrl+\ must go
 	// back to the board rather than opening an unrelated agent session.
-	key("\x1f")
+	key("\x1c")
 	expect("test-sh> ")
 	p.probe("last-agent", "agent-ws")
 	name, err := os.ReadFile(filepath.Join(project, "agent.zmx"))
@@ -818,10 +820,10 @@ done
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	key("\x1f")
+	key("\x1c")
 	after := expect("quit")
-	if !strings.Contains(after, "Ctrl+/") || !strings.Contains(after, "shell") {
-		t.Fatalf("expected normal Ctrl+/ shell hint on return to board, got: %q", after)
+	if !strings.Contains(after, "Ctrl+\\") || !strings.Contains(after, "shell") {
+		t.Fatalf("expected normal Ctrl+\\ shell hint on return to board, got: %q", after)
 	}
 	if strings.Contains(after, "not found") || strings.Contains(after, "exit status") {
 		t.Fatalf("expected clean return to board when agent exited during shell, got: %q", after)
@@ -972,7 +974,7 @@ done
 	expect("New agent")
 	key("1")
 	expect("FRESH:--extra-flag:preserved-env")
-	key("\x1c")
+	key("\x1f")
 	expect("Persist across reboot")
 	key("q")
 	stop()

@@ -22,18 +22,18 @@ import (
 type AttachOutcome int
 
 const (
-	// AttachDetached indicates normal session exit or Ctrl+\ detach to the board.
+	// AttachDetached indicates normal session exit or Ctrl+/ detach to the board.
 	AttachDetached AttachOutcome = iota
-	// AttachToggleShell indicates the user pressed Ctrl+/ to enter or leave a workspace shell.
+	// AttachToggleShell indicates the user pressed Ctrl+\ to enter or leave a workspace shell.
 	AttachToggleShell
 	// AttachResume requests a repaint of the same persistent session after a minimap visit.
 	AttachResume
 )
 
 const (
-	ctrlSlashByte  = 0x1f
-	ctrlDetachByte = 0x1c
-	escByte        = 0x1b
+	ctrlSlashByte     = 0x1f
+	ctrlBackslashByte = 0x1c
+	escByte           = 0x1b
 
 	escFlushTimeout = 15 * time.Millisecond
 	detachTimeout   = 1 * time.Second
@@ -42,8 +42,8 @@ const (
 )
 
 // RunAttached runs a zmx attach command inside a local PTY so ATC can intercept
-// Ctrl+/ (legacy 0x1f, Kitty CSI u, or xterm modifyOtherKeys), extended Ctrl+\
-// (including IME-mapped Kitty/xterm sequences), and, when showMap is supplied,
+// Ctrl+/ and Ctrl+\ (legacy bytes, Kitty CSI u, or xterm modifyOtherKeys)
+// including IME-mapped sequences, and, when showMap is supplied,
 // extended Ctrl+; while forwarding all other terminal I/O and window resizes
 // transparently. When an intercepted shortcut is pressed, RunAttached sends
 // Ctrl+\ (0x1c) to detach zmx cleanly and returns the matching AttachOutcome.
@@ -52,8 +52,8 @@ func RunAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func(
 	return runAttached(cmd, stdin, stdout, showMap, false)
 }
 
-// RunWorkspaceShell leaves Ctrl+\ to the terminal driver or foreground app.
-// Ctrl+/ ends only this attach client, never the shell or another viewer.
+// RunWorkspaceShell leaves Ctrl+/ to the terminal driver or foreground app.
+// Ctrl+\ ends only this attach client, never the shell or another viewer.
 func RunWorkspaceShell(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer) (AttachOutcome, error) {
 	cmd.Env = append(cmd.Environ(), "ZMX_NO_DETACH_KEY=1")
 	return runAttached(cmd, stdin, stdout, nil, true)
@@ -243,11 +243,11 @@ func runAttached(cmd *exec.Cmd, stdin io.Reader, stdout io.Writer, showMap func(
 					if workspaceShell {
 						// Signal only this client so zmx restores the terminal and the job keeps running.
 						// zmx 1.0.2 has no ordered detach with its detach key disabled:
-						// input just before Ctrl+/ (including Ctrl+\) can still be queued
+						// input just before Ctrl+\ can still be queued
 						// in the PTY and lost if SIGTERM arrives before zmx reads it.
 						signaledClient = cmd.Process.Signal(syscall.SIGTERM) == nil
 					} else {
-						_, _ = ptmx.Write([]byte{ctrlDetachByte})
+						_, _ = ptmx.Write([]byte{ctrlBackslashByte})
 					}
 					signalDetach()
 					cancelInput()
@@ -384,7 +384,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, outcome AttachOutco
 
 	i := 0
 	for i < len(buf) {
-		idx := bytes.IndexAny(buf[i:], "\x1f\x1b")
+		idx := bytes.IndexAny(buf[i:], "\x1c\x1f\x1b")
 		if idx < 0 {
 			forward = append(forward, buf[i:]...)
 			return forward, AttachDetached, false
@@ -394,7 +394,15 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, outcome AttachOutco
 			forward = append(forward, buf[i:j]...)
 		}
 
-		if buf[j] == ctrlSlashByte {
+		switch buf[j] {
+		case ctrlSlashByte:
+			if !s.workspaceShell {
+				return forward, AttachDetached, true
+			}
+			forward = append(forward, buf[j])
+			i = j + 1
+			continue
+		case ctrlBackslashByte:
 			return forward, AttachToggleShell, true
 		}
 
@@ -433,11 +441,11 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, outcome AttachOutco
 		if rem[k] == 'u' || rem[k] == '~' {
 			key, event := termkey.DecodeCtrlCSI(rem[2 : k+1])
 			switch {
-			case key == '\\' && !s.workspaceShell:
+			case key == '/' && !s.workspaceShell:
 				if event == termkey.Press {
 					return forward, AttachDetached, true
 				}
-			case key == '/':
+			case key == '\\':
 				if event == termkey.Press {
 					return forward, AttachToggleShell, true
 				}
@@ -454,7 +462,7 @@ func (s *shortcutScanner) feed(data []byte) (forward []byte, outcome AttachOutco
 		}
 
 		// Not a CSI u/~ sequence; forward ESC [ and keep scanning the rest so
-		// any subsequent Ctrl+/ in the same chunk is still detected.
+		// any subsequent shortcut in the same chunk is still detected.
 		forward = append(forward, escByte, '[')
 		i = j + 2
 	}
