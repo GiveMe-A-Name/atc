@@ -26,6 +26,7 @@ func TestSetupActivityHooksPreservesOtherCommands(t *testing.T) {
 		{"codex", ".codex/hooks.json", "PostToolUse", "request_user_input"},
 		{"codex", ".codex/hooks.json", "Interrupt", ""},
 		{"claude", ".claude/settings.json", "StopFailure", ""},
+		{"claude", ".claude/settings.json", "Interrupt", ""},
 	} {
 		t.Run(tc.agent+"/"+tc.event, func(t *testing.T) {
 			home := t.TempDir()

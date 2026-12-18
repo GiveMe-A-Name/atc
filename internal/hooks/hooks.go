@@ -111,6 +111,9 @@ func Handle(store *state.Store, agent, event, sessionID string, stdin io.Reader)
 			s.CodexInterrupted = false
 			s.CodexCompacting = false
 		}
+		if agent == "claude" && ev == "userpromptsubmit" {
+			s.ClaudePromptID = firstString(payload, "prompt_id")
+		}
 		if agent == "codex" && !acceptCodexTurn(s, ev, turnID) {
 			return false
 		}
@@ -202,9 +205,11 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 			} else {
 				s.ResumeIfCompleted()
 			}
+		case "interrupt":
+			applyClaudeInterrupt(s, payload)
 		case "posttooluse", "posttoolusefailure":
 			if interrupted, _ := payload["is_interrupt"].(bool); ev == "posttoolusefailure" && interrupted {
-				s.SetIdle()
+				applyClaudeInterrupt(s, payload)
 			} else if nestedToolName(payload) == "AskUserQuestion" && s.RawState == state.StateAsk {
 				s.SetWorking()
 			}
@@ -303,6 +308,18 @@ func applyTransition(s *state.Session, agent, event string, payload map[string]a
 				s.SetLastReply(reply)
 			}
 		}
+	}
+}
+
+// Claude can accept another prompt while the interrupt hook is still running.
+// Older sessions without a prompt ID use the conversation and active state alone.
+func applyClaudeInterrupt(s *state.Session, payload map[string]any) {
+	if s.ClaudePromptID != "" && s.ClaudePromptID != firstString(payload, "prompt_id") {
+		return
+	}
+	switch s.RawState {
+	case state.StateWorking, state.StateAsk, state.StatePerm:
+		s.SetIdle()
 	}
 }
 

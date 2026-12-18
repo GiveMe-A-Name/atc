@@ -85,6 +85,7 @@ func setupClaude(path, atcBin string, dryRun bool) SetupReport {
 		{"Notification", "permission_prompt|elicitation_dialog"},
 		{"Stop", ""},
 		{"StopFailure", ""},
+		{"Interrupt", ""},
 	}
 
 	changed := false

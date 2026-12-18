@@ -20,6 +20,9 @@ func mainAgentEvent(agent, event string, p map[string]any) bool {
 		id, root := firstString(p, "conversationId"), firstString(p, "rootConversationId")
 		return id == "" || root == "" || id == root
 	case "claude":
+		if event == "interrupt" {
+			return extractAgentSessionID(agent, p) != ""
+		}
 		if event == "pretooluse" || event == "posttooluse" || event == "posttoolusefailure" {
 			return p != nil
 		}
