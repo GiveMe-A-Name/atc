@@ -8,8 +8,6 @@ import (
 	"os"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"github.com/qixuan/atc/internal/config"
 	"github.com/qixuan/atc/internal/hooks"
 	"github.com/qixuan/atc/internal/state"
@@ -101,9 +99,7 @@ func runTUI() error {
 	}
 	board := tui.New(cfg, cfgPath, store)
 	defer board.Close()
-	p := tea.NewProgram(board, tea.WithAltScreen())
-	_, err = p.Run()
-	return err
+	return board.Run()
 }
 
 func runHook(args []string) error {

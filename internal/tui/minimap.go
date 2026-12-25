@@ -35,7 +35,7 @@ func (m Model) renderBoard(width, height int, rule string) string {
 
 	tasks := m.sectorTasks(m.workspaceIdx)
 	if height == 1 && len(tasks) > 0 {
-		return strings.Join(m.renderCards(tasks, width, height), "\n")
+		return strings.Join(m.renderCards(tasks, width, height, 4), "\n")
 	}
 	name := mapText(m.cfg.Sectors[m.workspaceIdx].Name)
 	count := countLabel(len(tasks), "agent")
@@ -61,7 +61,7 @@ func (m Model) renderBoard(width, height int, rule string) string {
 		lines = append(m.renderMinimap(width, room), rule)
 	}
 	lines = append(lines, header...)
-	return strings.Join(append(lines, m.renderCards(tasks, width, height-len(lines))...), "\n")
+	return strings.Join(append(lines, m.renderCards(tasks, width, height-len(lines), 4+len(lines))...), "\n")
 }
 
 func (m Model) renderMinimap(width, height int) []string {
@@ -171,7 +171,7 @@ func (m Model) mapMarker(task state.Session, style lipgloss.Style) (string, lipg
 	}
 }
 
-func (m Model) renderCards(tasks []state.Session, width, height int) []string {
+func (m Model) renderCards(tasks []state.Session, width, height, firstRow int) []string {
 	base := lipgloss.NewStyle().Background(colCanvas).Foreground(colTitleNorm)
 	if len(tasks) == 0 {
 		return []string{base.Render(emptyWorkspaceHint)}
@@ -202,7 +202,8 @@ func (m Model) renderCards(tasks []state.Session, width, height int) []string {
 		if i > start {
 			lines = append(lines, "")
 		}
-		lines = append(lines, m.renderTask(tasks[i], width, i == m.agentIdx))
+		title, detail, _ := strings.Cut(m.renderTask(tasks[i], width, i == m.agentIdx, firstRow+len(lines)), "\n")
+		lines = append(lines, title, detail)
 	}
 	if end < len(tasks) && spare > 0 {
 		lines = append(lines, base.Render(fmt.Sprintf("↓ +%d", len(tasks)-end)))
