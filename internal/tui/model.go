@@ -130,6 +130,7 @@ type Model struct {
 	spinIdx int
 	input   *boardInput
 	reveal  bool
+	fDown   bool
 	maxRows int
 	blur    *cardBlur
 	images  map[int]string
@@ -331,7 +332,7 @@ func focusPriority(s state.Session) int {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.BlurMsg:
-		m.reveal = false
+		m.fDown = false
 	case pathChecked:
 		if p := m.picker; p != nil && p == msg.picker && p.query == msg.query {
 			p.pathValid = msg.err == nil
@@ -379,7 +380,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.waitForSessions()
 
 	case AttachDoneMsg:
-		m.reveal = false
+		m.fDown = false
 		if msg.Err != nil {
 			m.statusMsg = msg.Err.Error()
 		}
@@ -396,7 +397,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ShellDoneMsg:
-		m.reveal = false
+		m.fDown = false
 		if msg.Err != nil {
 			m.statusMsg = msg.Err.Error()
 		}
@@ -412,7 +413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.blur == nil {
 					m.blur = newCardBlur()
 				}
-				m.reveal = false
+				m.fDown = false
 				return m, nil
 			}
 		}
@@ -453,7 +454,10 @@ func (m *Model) focusByID(id string) {
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key := msg.String(); key {
 	case "f":
-		m.reveal = m.blur != nil && !msg.Paste
+		if m.blur != nil && !m.fDown && !msg.Paste {
+			m.reveal = !m.reveal
+			m.fDown = true
+		}
 	case "q", "ctrl+c":
 		m.Close()
 		return m, tea.Quit
@@ -1238,7 +1242,11 @@ func (m Model) renderBottomBar(innerW int) string {
 			hints += renderHint("Space", "seen")
 		}
 		if m.blur != nil {
-			hints += renderHint("f", "hold to show")
+			if m.reveal {
+				hints += renderHint("f", "blur cards")
+			} else {
+				hints += renderHint("f", "show all")
+			}
 		}
 		hints += renderHint("d", "close")
 	}

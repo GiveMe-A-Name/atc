@@ -31,8 +31,8 @@ const boardKeyFlags = ansi.KittyReportEventTypes | ansi.KittyDisambiguateEscapeC
 // would combine with the next key as Alt, and unknown CSI messages
 // borrow a buffer that can be overwritten by the next read.
 const (
-	boardEscape  = "\x1b[33~" // F19
-	restoreCards = "\x1b[34~" // F20
+	boardEscape = "\x1b[33~" // F19
+	resetFKey   = "\x1b[34~" // F20
 )
 
 type boardOutput struct {
@@ -129,10 +129,16 @@ func (r *boardInput) translate(b []byte) []byte {
 		}
 		seq := b[2:]
 		if termkey.IsFRelease(seq) {
-			return []byte(restoreCards)
+			return []byte(resetFKey)
 		}
-		if len(seq) == 6 && string(seq[:5]) == "1;1:2" && seq[5] >= 'A' && seq[5] <= 'D' {
-			return []byte{27, '[', seq[5]}
+		// Ghostty sends explicit press, repeat, and release events for arrows.
+		if len(seq) == 6 && string(seq[:4]) == "1;1:" && seq[5] >= 'A' && seq[5] <= 'D' {
+			switch seq[4] {
+			case '1', '2':
+				return []byte{27, '[', seq[5]}
+			case '3':
+				return nil
+			}
 		}
 		if termkey.IsEscapeCSI(seq) {
 			return []byte(boardEscape)
@@ -151,7 +157,7 @@ func (r *boardInput) translate(b []byte) []byte {
 	}
 	if r.keyboard && r.graphics {
 		r.enabled.Store(true)
-		return []byte(restoreCards)
+		return []byte(resetFKey)
 	}
 	return nil
 }
