@@ -33,6 +33,7 @@ func TestBoardCardFocus(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := fmt.Sprintf("[[sectors]]\nname='test'\npath=%q\n", root)
+	cfg += fmt.Sprintf("[[sectors]]\nname='other'\npath=%q\n", filepath.Join(root, "other"))
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestBoardCardFocus(t *testing.T) {
 				p.quit()
 				return
 			}
-			screen := p.expect("hold to show")
+			screen := p.expect("show all")
 			text := ansi.Strip(screen)
 			for _, want := range []string{"Selected", "fresh answer", "pick one", "allow tool", "bad exit"} {
 				if !strings.Contains(text, want) {
@@ -102,28 +103,39 @@ func TestBoardCardFocus(t *testing.T) {
 			}
 			// The terminal must receive actual, nonempty PNGs for both rows of each card.
 			checkBlurImages(t, screen, 4)
+			p.key("\x1b[1;1:1B")
+			p.expect("Running")
+			p.key("\x1b[1;1:2B")
+			p.expect("seen response")
+			p.key("\x1b[1;1:3B\x1b[1;1:1A\x1b[1;1:3A")
+			p.expect("Running")
 			p.key("f")
-			screen = p.expect("seen response")
-			if !strings.Contains(ansi.Strip(screen), "Running") {
-				t.Fatal("hold did not reveal working title")
+			screen = p.expect("blur cards")
+			if !strings.Contains(ansi.Strip(screen), "Selected") || !strings.Contains(ansi.Strip(screen), "seen response") {
+				t.Fatal("toggle did not reveal idle cards")
 			}
+			p.key("f") // auto-repeat before the release must not toggle again
 			p.key("\x1b")
 			time.Sleep(50 * time.Millisecond)
 			p.key("[102;")
 			time.Sleep(100 * time.Millisecond) // separate PTY reads
 			p.key("1:3u")
-			screen = p.expect("│")
-			if !strings.Contains(screen, "a=T,") {
-				t.Fatal("release did not restore images")
+			// Use the actual Ghostty press and release sequences. Leaving the
+			// workspace and returning forces a fresh render after f was released.
+			p.key("\x1b[1;1:1C\x1b[1;1:3C")
+			p.expect("other  0 agents")
+			p.key("\x1b[1;1:1D\x1b[1;1:3D")
+			screen = p.expect("blur cards")
+			if !strings.Contains(ansi.Strip(screen), "seen response") || strings.Contains(screen, "a=T,") {
+				t.Fatal("reveal did not persist across release and navigation")
 			}
-			p.key("\x1b[B")
-			p.expect("Running")
-			p.key("\x1b[1;1:2B")
-			p.expect("seen response")
+			p.key("f\x1b[102;1:3u")
+			// Returning selects a pending question, leaving all three background cards blurred.
+			checkBlurImages(t, p.expect("show all"), 6)
 			p.key("n")
 			p.expect("New agent")
 			p.key("\x1b[27u\x1b[27;1:3u") // a quick Escape tap in one read
-			p.expect("hold to show")
+			p.expect("show all")
 			p.quit()
 		})
 	}
