@@ -116,3 +116,9 @@ func normalizeASCIIKey(key rune, base string) (rune, bool) {
 		return 0, false
 	}
 }
+
+// IsFRelease also recognizes a release with a changed modifier state.
+func IsFRelease(seq []byte) bool {
+	key, _, event := decodeCSI(seq)
+	return key == 'f' && event == Release
+}

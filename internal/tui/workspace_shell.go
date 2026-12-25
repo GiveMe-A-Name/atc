@@ -37,6 +37,16 @@ type attachIO struct {
 	stdout io.Writer
 }
 
-func (e *attachIO) SetStdin(r io.Reader)  { e.stdin = r }
-func (e *attachIO) SetStdout(w io.Writer) { e.stdout = w }
-func (e *attachIO) SetStderr(io.Writer)   {}
+func (e *attachIO) SetStdin(r io.Reader) {
+	if in, ok := r.(*boardInput); ok {
+		r = in.File
+	}
+	e.stdin = r
+}
+func (e *attachIO) SetStdout(w io.Writer) {
+	if out, ok := w.(*boardOutput); ok {
+		w = out.File
+	}
+	e.stdout = w
+}
+func (e *attachIO) SetStderr(io.Writer) {}

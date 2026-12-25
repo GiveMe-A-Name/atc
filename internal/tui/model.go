@@ -128,6 +128,11 @@ type Model struct {
 	agentIdx     int
 
 	spinIdx int
+	input   *boardInput
+	reveal  bool
+	maxRows int
+	blur    *cardBlur
+	images  map[int]string
 
 	mode      mode
 	picker    *workspacePicker
@@ -325,6 +330,8 @@ func focusPriority(s state.Session) int {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.BlurMsg:
+		m.reveal = false
 	case pathChecked:
 		if p := m.picker; p != nil && p == msg.picker && p.query == msg.query {
 			p.pathValid = msg.err == nil
@@ -338,6 +345,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.maxRows = max(m.maxRows, msg.Height)
 		return m, nil
 
 	case TickMsg:
@@ -371,6 +379,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.waitForSessions()
 
 	case AttachDoneMsg:
+		m.reveal = false
 		if msg.Err != nil {
 			m.statusMsg = msg.Err.Error()
 		}
@@ -387,6 +396,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ShellDoneMsg:
+		m.reveal = false
 		if msg.Err != nil {
 			m.statusMsg = msg.Err.Error()
 		}
@@ -394,6 +404,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.input != nil && m.input.enabled.Load() {
+			switch msg.Type {
+			case tea.KeyF19:
+				msg.Type = tea.KeyEsc
+			case tea.KeyF20:
+				if m.blur == nil {
+					m.blur = newCardBlur()
+				}
+				m.reveal = false
+				return m, nil
+			}
+		}
 		m.statusMsg = ""
 		switch m.mode {
 		case modeSpawn:
@@ -407,7 +429,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	default:
-		if m.mode == modeNormal && isCtrlBackslashUnknownCSI(msg) {
+		key, event := termkey.DecodeCtrlCSI(unknownCSI(msg))
+		if m.mode == modeNormal && key == '\\' && event == termkey.Press {
 			m.statusMsg = ""
 			return m.openShell()
 		}
@@ -429,6 +452,8 @@ func (m *Model) focusByID(id string) {
 
 func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key := msg.String(); key {
+	case "f":
+		m.reveal = m.blur != nil && !msg.Paste
 	case "q", "ctrl+c":
 		m.Close()
 		return m, tea.Quit
@@ -807,11 +832,6 @@ func (m Model) openShell() (tea.Model, tea.Cmd) {
 	})
 }
 
-func isCtrlBackslashUnknownCSI(msg tea.Msg) bool {
-	key, event := termkey.DecodeCtrlCSI(unknownCSI(msg))
-	return key == '\\' && event == termkey.Press
-}
-
 // Bubble Tea formats unrecognized input sequences as "?CSI[b0 b1 ...]?".
 // The payload begins after ESC [.
 func unknownCSI(msg tea.Msg) []byte {
@@ -896,6 +916,9 @@ func (m Model) View() string {
 	if h <= 0 {
 		h = 34
 	}
+	if m.blur != nil {
+		m.images = make(map[int]string)
+	}
 	bodyH := max(1, h-6)
 	sep := lipgloss.NewStyle().Foreground(colHairActive).Background(colCanvas).Render(strings.Repeat("─", w))
 	var body string
@@ -919,7 +942,10 @@ func (m Model) View() string {
 	}
 	board := canvas.Padding(1, pad).MaxWidth(w + 2*pad).MaxHeight(h).Render(content)
 	if m.mode == modeAddSector {
-		return m.picker.overlay(board, w+2*pad, h)
+		board = m.picker.overlay(board, w+2*pad, h)
+	}
+	if m.blur != nil {
+		return m.paintImages(board)
 	}
 	return board
 }
@@ -941,7 +967,7 @@ func (m Model) renderTopBar(w int) string {
 	return base.Width(w).MaxWidth(w).Render(title)
 }
 
-func (m Model) renderTask(s state.Session, width int, focused bool) string {
+func (m Model) renderTask(s state.Session, width int, focused bool, row int) string {
 	status := s.EffectiveState()
 	tints := idleTints
 	barChar := "│"
@@ -1027,10 +1053,11 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 
 	iconSep := ""
 	tRendered := ""
+	titleStr := ""
 	usedW := iconW
 	if title != "" {
 		maxTitleW := contentW - iconW - 1 - cueW
-		titleStr := truncateWidth(title, maxTitleW)
+		titleStr = truncateWidth(title, maxTitleW)
 		if titleStr != "" {
 			iconSep = lipgloss.NewStyle().Background(bg).Render(" ")
 			tRendered = lipgloss.NewStyle().Foreground(titleColor).Bold(focused).Background(bg).Render(titleStr)
@@ -1049,6 +1076,16 @@ func (m Model) renderTask(s state.Session, width int, focused bool) string {
 	pad2Seg := lipgloss.NewStyle().Background(bg).Render("   ")
 
 	// Line 1: bar + focus cursor/padding + agent icon + optional title + optional right-aligned '>' focus cue
+	if m.blur != nil && m.mode == modeNormal && !m.reveal && !focused && width >= 12 && (status == state.StateIdle || status == state.StateWorking) {
+		if status == state.StateWorking {
+			// Keep animation on the map without retransmitting a PNG every tick.
+			subStr = truncateWidth(spinnerFrames[0]+" "+s.Agent, contentW)
+		}
+		m.blurLine(row, iconGlyph+" "+titleStr)
+		m.blurLine(row+1, subStr)
+		blank := lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", contentW))
+		return barSeg + pad1Seg + blank + "\n" + barSeg + pad2Seg + blank
+	}
 	rightGap := contentW - usedW - cueW
 	if rightGap < 0 {
 		rightGap = 0
@@ -1199,6 +1236,9 @@ func (m Model) renderBottomBar(innerW int) string {
 		hints += renderHint("↑↓", "agent") + renderHint("Enter", "attach")
 		if s.RawState == state.StateReady && !s.SeenAfterComplete {
 			hints += renderHint("Space", "seen")
+		}
+		if m.blur != nil {
+			hints += renderHint("f", "hold to show")
 		}
 		hints += renderHint("d", "close")
 	}
